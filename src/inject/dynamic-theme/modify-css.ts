@@ -12,7 +12,7 @@ import {logWarn, logInfo} from '../utils/log';
 
 import {cssURLRegex, getCSSURLValue, getCSSBaseBath, getRuleMediaText} from './css-rules';
 import type {ImageDetails} from './image';
-import {getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, requestBlobURLCheck, isBlobURLCheckResultReady, tryConvertDataURLToBlobURL} from './image';
+import {canAnalyzeImage, getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, requestBlobURLCheck, isBlobURLCheckResultReady, tryConvertDataURLToBlobURL} from './image';
 import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor, modifyGradientColor, modifyShadowColor, clearColorModificationCache} from './modify-colors';
 import {getSheetScope} from './style-scope';
 import type {CSSVariableModifier, VariablesStore} from './variables';
@@ -45,17 +45,6 @@ export interface ModifiableCSSRule {
 
 function getPriority(ruleStyle: CSSStyleDeclaration, property: string) {
     return Boolean(ruleStyle && ruleStyle.getPropertyPriority(property));
-}
-
-function canFilterImage(url: string): boolean {
-    if (url.startsWith('data:')) {
-        return true;
-    }
-    try {
-        return new URL(url).origin === location.origin;
-    } catch {
-        return false;
-    }
 }
 
 const bgPropsToCopy = [
@@ -508,6 +497,10 @@ export function getBgImageModifier(
                     return "url('')";
                 }
 
+                if (!canAnalyzeImage(url)) {
+                    return `url("${url}")`;
+                }
+
                 let selector = rule.selectorText;
                 if (selector) {
                     if (selector.includes('::before')) {
@@ -598,7 +591,7 @@ export function getBgImageModifier(
                 result = 'none';
             } else if (isDark && isTransparent && theme.mode === 1 && width > 2) {
                 logInfo(`Inverting dark image ${logSrc}`);
-                if (canFilterImage(imageDetails.src)) {
+                if (canAnalyzeImage(imageDetails.src)) {
                     const inverted = getFilteredImageURL(imageDetails, {...theme, sepia: clamp(theme.sepia + 10, 0, 100)});
                     result = `url("${inverted}")`;
                 } else if (isSafeToInvert()) {
@@ -610,7 +603,7 @@ export function getBgImageModifier(
                     const darkColor = modifyBackgroundColor(solidColor, theme, false);
                     const solid = getSolidColorImageURL(imageDetails, darkColor);
                     result = `url("${solid}")`;
-                } else if (canFilterImage(imageDetails.src)) {
+                } else if (canAnalyzeImage(imageDetails.src)) {
                     logInfo(`Inverting light image ${logSrc}`);
                     const inverted = getFilteredImageURL(imageDetails, theme);
                     result = `url("${inverted}")`;
@@ -619,14 +612,14 @@ export function getBgImageModifier(
                 }
             } else if (theme.mode === 0 && isLight && imageDetails.dataURL) {
                 logInfo(`Applying filter to image ${logSrc}`);
-                if (canFilterImage(imageDetails.src)) {
+                if (canAnalyzeImage(imageDetails.src)) {
                     const filtered = getFilteredImageURL(imageDetails, {...theme, brightness: clamp(theme.brightness - 10, 5, 200), sepia: clamp(theme.sepia + 10, 0, 100)});
                     result = `url("${filtered}")`;
                 } else {
                     pushFilter?.('dim');
                 }
             } else {
-                if (theme.mode === 1 && !canFilterImage(imageDetails.src)) {
+                if (theme.mode === 1 && !canAnalyzeImage(imageDetails.src)) {
                     pushFilter?.('none');
                 }
                 logInfo(`Not modifying the image ${logSrc}`);

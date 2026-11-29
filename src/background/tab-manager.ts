@@ -9,13 +9,11 @@ import IconManager from './icon-manager';
 
 import {makeFirefoxHappy} from './make-firefox-happy';
 import {ASSERT, logInfo, logWarn} from './utils/log';
-import type {FileLoader} from './utils/network';
-import {createFileLoader} from './utils/network';
+import Messenger from './messenger';
 import {isPanel} from './utils/tab';
 
 declare const __CHROMIUM_MV2__: boolean;
 declare const __CHROMIUM_MV3__: boolean;
-declare const __THUNDERBIRD__: boolean;
 
 interface TabManagerOptions {
     getConnectionMessage: (tabURl: string, url: string, isTopFrame: boolean, topFrameHasDarkTheme?: boolean) => Promise<MessageBGtoCS>;
@@ -65,7 +63,6 @@ const stateIndependentMessages: Array<MessageTypeCStoBG | MessageTypeUItoBG> = [
 export default class TabManager {
     private static tabs: TabManagerState['tabs'];
     private static stateManager: StateManager<TabManagerState>;
-    private static fileLoader: FileLoader | null = null;
     private static onColorSchemeChange: TabManagerOptions['onColorSchemeChange'];
     private static getTabMessage: TabManagerOptions['getTabMessage'];
     private static waitUntilReady: TabManagerOptions['waitUntilReady'];
@@ -243,26 +240,13 @@ export default class TabManager {
                         TabManager.sendDocumentMessage(sender.tab!.id!, sender.documentId!, {type: MessageTypeBGtoCS.FETCH_RESPONSE, id, ...response}, sender.frameId!);
                     };
 
-                    if (__THUNDERBIRD__) {
-                        // In thunderbird some CSS is loaded on a chrome:// URL.
-                        // Thunderbird restricted Add-ons to load those URL's.
-                        if ((message.data.url as string).startsWith('chrome://')) {
-                            sendResponse({data: null});
-                            return false;
-                        }
+                    if (sender.tab?.id == null || sender.frameId == null) {
+                        return false;
                     }
-                    const {url, responseType, mimeType, origin} = message.data;
-                    if (!TabManager.fileLoader) {
-                        TabManager.fileLoader = createFileLoader();
-                    }
-                    TabManager.fileLoader.get({url, responseType, mimeType, origin}).then((response) => {
-                        if (response.error) {
-                            const err = response.error;
-                            sendResponse({error: err?.message ?? err});
-                        } else {
-                            sendResponse({data: response.data});
-                        }
-                    });
+                    Messenger.fetchStylesheet(message.data, sender).then(
+                        (data) => sendResponse({data}),
+                        (error: Error) => sendResponse({error: error.message}),
+                    );
                     return true;
                 }
 

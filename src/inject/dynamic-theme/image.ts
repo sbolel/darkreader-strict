@@ -3,12 +3,12 @@ import {getSVGFilterMatrixValue} from '../../generators/svg-filter';
 import AsyncQueue from '../../utils/async-queue';
 import {getSRGBLightness} from '../../utils/color';
 import type {RGBA} from '../../utils/color';
-import {loadAsBlob, loadAsDataURL} from '../../utils/network';
+import {loadAsBlob, readResponseAsDataURL} from '../../utils/network';
 import {getHashCode} from '../../utils/text';
 import {addReadyStateCompleteListener, isReadyStateComplete} from '../utils/dom';
 import {logWarn} from '../utils/log';
 
-import {bgFetch} from './network';
+const allowCrossOriginImageFetch = false;
 
 export interface ImageDetails {
     src: string;
@@ -26,11 +26,14 @@ export interface ImageDetails {
 const imageManager = new AsyncQueue();
 
 export async function getImageDetails(url: string): Promise<ImageDetails> {
+    if (!canAnalyzeImage(url)) {
+        throw new Error('Image URL is restricted');
+    }
     // eslint-disable-next-line no-async-promise-executor
     return new Promise<ImageDetails>(async (resolve, reject) => {
         try {
             let dataURL = url.startsWith('data:') ? url : await getDataURL(url);
-            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(url);
+            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(dataURL);
             let image: ImageBitmap | HTMLImageElement;
             let useViewBox = false;
             if (dataURL.startsWith('data:image/svg+xml')) {
@@ -86,12 +89,30 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
     });
 }
 
-async function getDataURL(url: string): Promise<string> {
-    const parsedURL = new URL(url);
-    if (parsedURL.origin === location.origin) {
-        return await loadAsDataURL(url);
+export function canAnalyzeImage(url: string): boolean {
+    if (/^data:image\/[\w.+-]+[;,]/i.test(url)) {
+        return true;
     }
-    return await bgFetch({url, responseType: 'data-url', origin: location.origin});
+    try {
+        const parsed = new URL(url);
+        return ['https:', 'http:', 'blob:'].includes(parsed.protocol) && !parsed.username && !parsed.password &&
+            location.origin !== 'null' && (parsed.origin === location.origin || allowCrossOriginImageFetch);
+    } catch {
+        return false;
+    }
+}
+
+async function getDataURL(url: string): Promise<string> {
+    const response = await fetch(url, {
+        mode: allowCrossOriginImageFetch ? 'cors' : 'same-origin',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+    });
+    if (!response.ok || !/^image\/[\w.+-]+(?:;|$)/i.test(response.headers.get('Content-Type') || '')) {
+        throw new Error('Expected an image response');
+    }
+    return await readResponseAsDataURL(response);
 }
 
 async function tryCreateImageBitmap(blob: Blob) {

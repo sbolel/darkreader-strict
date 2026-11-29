@@ -119,6 +119,13 @@ function isIPHost(hostname: string): boolean {
     return /^(0x[0-9a-f]+|\d+)$/i.test(last);
 }
 
+export function isLocalHostname(hostname: string): boolean {
+    const host = hostname.toLowerCase().replace(/\.$/, '');
+    return !host.includes('.') || host.split('.').includes('') || isIPHost(host) ||
+        host === 'home.arpa' || host.endsWith('.home.arpa') ||
+        localAliases.includes(host) || localSubDomains.some((suffix) => host.endsWith(suffix));
+}
+
 export function shouldIgnoreCors(url: URL) {
     if (__TEST__) {
         return false;
@@ -135,9 +142,7 @@ export function shouldIgnoreCors(url: URL) {
         corsHosts.size >= MAX_CORS_HOSTS ||
         protocol !== 'https:' ||
         port !== '' ||
-        localAliases.includes(hostname) ||
-        localSubDomains.some((sub) => hostname.endsWith(sub)) ||
-        isIPHost(hostname)
+        isLocalHostname(hostname)
     ) {
         return true;
     }
