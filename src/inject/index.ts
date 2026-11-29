@@ -1,5 +1,5 @@
 import type {DebugMessageBGtoCS, MessageBGtoCS, MessageCStoBG, MessageCStoUI, MessageUItoCS} from '../definitions';
-import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme} from '../utils/media-query';
+import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme, getColorSchemeOverride} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, MessageTypeBGtoCS, MessageTypeCStoBG, MessageTypeCStoUI, MessageTypeUItoCS} from '../utils/message';
 import {generateUID} from '../utils/uid';
 import {HOMEPAGE_URL} from '../utils/links';
@@ -343,6 +343,10 @@ if (__TEST__) {
             switch (type) {
                 case 'firefox-getColorScheme': {
                     respond(isSystemDarkModeEnabled() ? 'dark' : 'light');
+                    break;
+                }
+                case 'firefox-getColorSchemeOverride': {
+                    respond(getColorSchemeOverride());
                     break;
                 }
                 case 'firefox-emulateColorScheme': {

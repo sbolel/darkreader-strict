@@ -1,3 +1,4 @@
+import {AutomationMode} from '../../../src/utils/automation';
 import {multiline, timeout} from '../../support/test-utils';
 import type {StyleExpectations} from '../globals';
 
@@ -25,9 +26,36 @@ async function loadBasicPage(header: string) {
     });
 }
 
+async function snapshotToggleState() {
+    const {settings: {enabled, automation}} = await backgroundUtils.collectData();
+    const settings = {enabled, automation};
+    const scheme = await snapshotColorScheme();
+    return {
+        settings,
+        scheme,
+        restore: async () => {
+            try {
+                await scheme.restore();
+            } finally {
+                await backgroundUtils.changeSettings(settings);
+            }
+        },
+    };
+}
+
 describe('Toggling the extension', () => {
     const automationMenuSelector = '.header__more-settings-button';
     const automationSystemSelector = '.header__more-settings__system-dark-mode__checkbox .checkbox__input';
+    let restoreToggleState: (() => Promise<void>) | undefined;
+
+    beforeEach(async () => {
+        restoreToggleState = undefined;
+        restoreToggleState = (await snapshotToggleState()).restore;
+    });
+
+    afterEach(async () => {
+        await restoreToggleState?.();
+    });
 
     it('should turn On/Off', async () => {
         await loadBasicPage('Toggle on/off');
@@ -68,7 +96,6 @@ describe('Toggling the extension', () => {
 
     it('should follow system color scheme', async () => {
         await loadBasicPage('Automation (color scheme)');
-
 
         await emulateColorScheme('light');
 
@@ -130,8 +157,6 @@ describe('Toggling the extension', () => {
             ['h1', 'color', 'rgb(255, 26, 26)'],
             ['a', 'color', 'rgb(51, 145, 255)'],
         ]);
-
-        await emulateColorScheme('dark');
     });
 
     // Note: this test is relevant only to Firefox and Thunderbird
@@ -164,7 +189,11 @@ describe('Toggling the extension', () => {
             [['iframe', 'a'], 'color', 'rgb(0, 0, 238)'],
         ];
 
-        let loadSubframe: () => void = () => void(0);
+        let releaseSubframe!: () => void;
+        const subframeResponse = new Promise<void>((resolve) => {
+            releaseSubframe = resolve;
+        });
+        const topReady = awaitForEvent('ready-/');
         const loadCompleted = loadTestPage({
             '/': multiline(
                 '<!DOCTYPE html>',
@@ -186,7 +215,7 @@ describe('Toggling the extension', () => {
                 res.statusCode = 200;
                 res.setHeader('Content-Type', 'text/html');
 
-                await new Promise<void>((resolve) => loadSubframe = resolve);
+                await subframeResponse;
 
                 res.end(
                     multiline(
@@ -211,36 +240,83 @@ describe('Toggling the extension', () => {
             waitUntil: 'domcontentloaded',
         });
 
-        await awaitForEvent('ready-/');
+        try {
+            // The browser can finish top-level navigation only after the held frame loads.
+            await Promise.race([topReady, loadCompleted]);
 
-        await emulateColorScheme('dark');
-        await expectStyles(darkPageExpectations);
+            await emulateColorScheme('dark');
+            await expectStyles(darkPageExpectations);
 
-        await popupUtils.click(automationMenuSelector);
-        await popupUtils.click(automationSystemSelector);
+            await popupUtils.click(automationMenuSelector);
+            await popupUtils.click(automationSystemSelector);
 
-        await expectStyles(darkPageExpectations);
+            await expectStyles(darkPageExpectations);
 
-        // Finalize page load
-        loadSubframe();
-        // Top-level page may finish loading only after the subframe has loaded
-        await loadCompleted;
+            const subframeReady = awaitForEvent('ready-/subframe.html');
+            releaseSubframe();
+            await Promise.all([loadCompleted, subframeReady]);
 
-        // Ensure that the subframe received its styles
-        await expectStyles(darkSubframePageExpectations);
-        // Ensure that the parent frame retained its styles
-        await expectStyles(darkPageExpectations);
+            await expectStyles(darkSubframePageExpectations);
+            await expectStyles(darkPageExpectations);
 
-        await emulateColorScheme('light');
+            await emulateColorScheme('light');
 
-        await expectStyles(lightPageExpectations);
-        await expectStyles(lightSubframePageExpectations);
+            await expectStyles(lightPageExpectations);
+            await expectStyles(lightSubframePageExpectations);
 
-        await popupUtils.click(automationSystemSelector);
+            await popupUtils.click(automationSystemSelector);
 
-        await expectStyles(darkPageExpectations);
+            await expectStyles(darkPageExpectations);
+        } finally {
+            releaseSubframe();
+            await loadCompleted.catch(() => {});
+        }
+    });
 
-        await emulateColorScheme('dark');
+    it.each([
+        ['a live fixture', null, false],
+        ['an excluded document', 'dark', true],
+    ] as const)('should restore settings and color emulation after failure on %s', async (_, override, excluded) => {
+        await loadBasicPage('Teardown fixture');
+        if (override) {
+            await emulateColorScheme(override);
+        }
+        const saved = await snapshotToggleState();
+        const savedColorScheme = await getColorScheme();
+        expect(saved.scheme.override).toBe(override);
+        if (product === 'firefox') {
+            expect(saved.scheme.pageOverride).toBe(override);
+        }
+
+        const failure = new Error('Simulated failure before normal cleanup');
+        const changedColorScheme = savedColorScheme === 'dark' ? 'light' : 'dark';
+        const failBeforeCleanup = async () => {
+            try {
+                await emulateColorScheme(changedColorScheme);
+                await backgroundUtils.changeSettings({
+                    enabled: false,
+                    automation: {...saved.settings.automation, enabled: true, mode: AutomationMode.SYSTEM},
+                });
+                await expect(getColorScheme()).resolves.toBe(changedColorScheme);
+                if (excluded) {
+                    await loadExcludedPage();
+                }
+                throw failure;
+            } finally {
+                await saved.restore();
+            }
+        };
+        await expect(failBeforeCleanup()).rejects.toBe(failure);
+
+        const restored = await snapshotToggleState();
+        expect(restored.settings).toEqual(saved.settings);
+        expect(restored.scheme.override).toBe(override);
+        if (product === 'firefox') {
+            expect(restored.scheme.pageOverride).toBe(excluded ? undefined : override);
+        }
+        await expect(getColorScheme()).resolves.toBe(savedColorScheme);
+        await loadBasicPage('Fresh fixture after teardown');
+        await expectStyles([['h1', 'color', 'rgb(255, 26, 26)']]);
     });
 
     it('should have new design button on desktop', async () => {

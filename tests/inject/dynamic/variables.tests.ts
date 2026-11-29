@@ -1,11 +1,12 @@
 import '../support/polyfills';
 import {DEFAULT_THEME} from '../../../src/defaults';
+import {getSVGFilterMatrixValue} from '../../../src/generators/svg-filter';
 import {createOrUpdateDynamicTheme, removeDynamicTheme} from '../../../src/inject/dynamic-theme';
 import {injectProxy} from '../../../src/inject/dynamic-theme/stylesheet-proxy';
 import {isFirefox} from '../../../src/utils/platform';
 import {stubChromeRuntimeGetURL} from '../support/background-stub';
 import {getJSEchoURL} from '../support/echo-client';
-import {multiline, timeout, waitForEvent} from '../support/test-utils';
+import {multiline, timeout} from '../support/test-utils';
 
 const theme = {
     ...DEFAULT_THEME,
@@ -13,6 +14,39 @@ const theme = {
     darkSchemeTextColor: 'white',
 };
 let container: HTMLElement;
+
+async function expectFilteredBackgroundImages(selector: string, sources: string[], gradient?: string) {
+    const deadline = performance.now() + 2500;
+    const element = container.querySelector(selector)!;
+    let backgroundImage: string;
+    do {
+        backgroundImage = getComputedStyle(element).backgroundImage;
+        const layers = Array.from(backgroundImage.matchAll(/url\("(blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\)/g));
+        const expectedLayers = layers.map(([layer]) => layer);
+        if (gradient) {
+            expectedLayers.push(gradient);
+        }
+        if (layers.length === sources.length &&
+            backgroundImage === expectedLayers.join(', ') &&
+            layers.every(([, url]) => !sources.includes(url))) {
+            const matrix = getSVGFilterMatrixValue({...theme, sepia: theme.sepia + 10});
+            for (const [i, [, url]] of layers.entries()) {
+                const response = await fetch(url);
+                const svg = new DOMParser().parseFromString(await response.text(), 'image/svg+xml').documentElement;
+                expect(svg.localName).toBe('svg');
+                expect(svg.getAttribute('width')).toBe('8');
+                expect(svg.getAttribute('height')).toBe('8');
+                expect(svg.querySelector('filter#darkreader-image-filter > feColorMatrix')?.getAttribute('values')).toBe(matrix);
+                const image = svg.querySelector('image');
+                expect(image?.getAttribute('filter')).toBe('url(#darkreader-image-filter)');
+                expect(image?.getAttributeNS('http://www.w3.org/1999/xlink', 'href')).toBe(sources[i]);
+            }
+            return;
+        }
+        await timeout(20);
+    } while (performance.now() < deadline);
+    throw new Error(`${selector} did not render ${sources.length} filtered image layer(s): ${backgroundImage}`);
+}
 
 beforeAll(() => {
     const loader = multiline(
@@ -878,11 +912,13 @@ describe('CSS VARIABLES OVERRIDE', () => {
             '    <path fill="red" d="M3,1 h2 v2 h2 v2 h-2 v2 h-2 v-2 h-2 v-2 h2 z" />',
             '</svg>',
         );
+        const darkIconURL = `data:image/svg+xml;base64,${btoa(darkIcon)}`;
+        const redCrossURL = `data:image/svg+xml;base64,${btoa(redCross)}`;
         container.innerHTML = multiline(
             '<style>',
             '    :root {',
-            `        --icon: url("data:image/svg+xml;base64,${btoa(darkIcon)}");`,
-            `        --red-cross: url("data:image/svg+xml;base64,${btoa(redCross)}");`,
+            `        --icon: url("${darkIconURL}");`,
+            `        --red-cross: url("${redCrossURL}");`,
             '        --bg: green;',
             '    }',
             '    .icon1 {',
@@ -914,11 +950,28 @@ describe('CSS VARIABLES OVERRIDE', () => {
             '    Icons',
             '</h1>',
         );
+
+        // Hold the second source until the single-layer rules have reached the computed styles.
+        let loadRedCross: (() => void) | undefined;
+        const setImageSource = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+        spyOnProperty(HTMLImageElement.prototype, 'src', 'set').and.callFake(function (this: HTMLImageElement, src: string) {
+            if (src === redCrossURL) {
+                loadRedCross = () => setImageSource.call(this, src);
+            } else {
+                setImageSource.call(this, src);
+            }
+        });
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('.icon1')!).backgroundImage).toMatch(/^url\("blob:.*"\)$/);
-        expect(getComputedStyle(container.querySelector('.icon2')!).backgroundImage).toMatch(/^url\("blob:.*"\)$/);
-        expect(getComputedStyle(container.querySelector('.icon3')!).backgroundImage).toMatch(/^url\("blob:.*"\), url\("blob:.*"\)$/);
+        try {
+            await Promise.all([
+                expectFilteredBackgroundImages('.icon1', [darkIconURL]),
+                expectFilteredBackgroundImages('.icon2', [darkIconURL]),
+            ]);
+            expect(loadRedCross).toBeDefined();
+        } finally {
+            loadRedCross?.();
+        }
+        await expectFilteredBackgroundImages('.icon3', [redCrossURL, darkIconURL]);
     });
 
     it('should handle variables with gradients and images', async () => {
@@ -927,10 +980,11 @@ describe('CSS VARIABLES OVERRIDE', () => {
             '    <circle fill="black" cx="4" cy="4" r="3" />',
             '</svg>',
         );
+        const darkIconURL = `data:image/svg+xml;base64,${btoa(darkIcon)}`;
         container.innerHTML = multiline(
             '<style>',
             '    :root {',
-            `        --icon: url("data:image/svg+xml;base64,${btoa(darkIcon)}");`,
+            `        --icon: url("${darkIconURL}");`,
             '        --gradient: linear-gradient(red, white);',
             '    }',
             '    .icon {',
@@ -943,8 +997,7 @@ describe('CSS VARIABLES OVERRIDE', () => {
             '<h1><i class="icon"></i>Mixed background</h1>',
         );
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('.icon')!).backgroundImage).toMatch(/^url\("blob:.*"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/);
+        await expectFilteredBackgroundImages('.icon', [darkIconURL], 'linear-gradient(rgb(204, 0, 0), rgb(0, 0, 0))');
     });
 
     it('should handle asynchronous variable type resolution', async () => {

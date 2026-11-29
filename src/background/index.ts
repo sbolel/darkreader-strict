@@ -1,6 +1,6 @@
 import {canInjectScript, keepListeningToEvents} from '../background/utils/extension-api';
 import type {ColorScheme, DebugMessageBGtoCS, DebugMessageBGtoUI, DebugMessageCStoBG, ExtensionData, UserSettings} from '../definitions';
-import {emulateColorScheme, isSystemDarkModeEnabled} from '../utils/media-query';
+import {emulateColorScheme, getColorSchemeOverride, isSystemDarkModeEnabled} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, DebugMessageTypeBGtoUI, DebugMessageTypeCStoBG} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 
@@ -38,8 +38,11 @@ type TestMessage = {
     type: 'firefox-getColorScheme';
     id: number;
 } | {
+    type: 'firefox-getColorSchemeOverride';
+    id: number;
+} | {
     type: 'firefox-emulateColorScheme';
-    data: ColorScheme;
+    data: ColorScheme | null;
     id: number;
 };
 
@@ -145,7 +148,7 @@ if (__TEST__) {
             id: null,
         }));
     };
-    socket.onmessage = (e) => {
+    socket.onmessage = async (e) => {
         const message: TestMessage = JSON.parse(e.data);
         const {id, type} = message;
         try {
@@ -156,7 +159,7 @@ if (__TEST__) {
 
             switch (type) {
                 case 'changeSettings':
-                    Extension.changeSettings(message.data);
+                    await Extension.changeSettings(message.data);
                     respond();
                     break;
                 case 'collectData':
@@ -181,6 +184,11 @@ if (__TEST__) {
                 case 'firefox-getColorScheme': {
                     ASSERT('Firefox-specific function', isFirefox);
                     respond(isSystemDarkModeEnabled() ? 'dark' : 'light');
+                    break;
+                }
+                case 'firefox-getColorSchemeOverride': {
+                    ASSERT('Firefox-specific function', isFirefox);
+                    respond(getColorSchemeOverride());
                     break;
                 }
                 case 'firefox-emulateColorScheme': {

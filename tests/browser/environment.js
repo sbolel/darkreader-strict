@@ -16,6 +16,7 @@ const EVENT_TIMEOUT_MS = 4000;
 
 export default class CustomJestEnvironment extends TestEnvironment {
     pageEventListeners = new Map();
+    pageSocket = null;
 
     /** @type {Browser} */
     browser;
@@ -190,6 +191,8 @@ export default class CustomJestEnvironment extends TestEnvironment {
      * @returns Promise which resolves when page loads
      */
     async pageGoto(url, gotoOptions) {
+        // A Firefox document can keep its socket open while it is in the back-forward cache.
+        this.pageSocket = null;
         // Normalize URL
         const pathname = new URL(url).pathname;
         // Depending on external circumstances, page may connect to server before page.goto() reolves
@@ -263,6 +266,19 @@ export default class CustomJestEnvironment extends TestEnvironment {
     }
 
     assignTestGlobals(global, testServer, corsServer, page) {
+        let chromiumColorSchemeOverride = null;
+        async function setChromiumColorSchemeOverride(value) {
+            await page.emulateMediaFeatures(value === null ? [] : [{name: 'prefers-color-scheme', value}]);
+            chromiumColorSchemeOverride = value;
+        }
+
+        if (global.product !== 'firefox') {
+            global.snapshotColorScheme = async () => {
+                const override = chromiumColorSchemeOverride;
+                return {override, restore: () => setChromiumColorSchemeOverride(override)};
+            };
+        }
+
         global.getColorScheme = async () => {
             if (global.product === 'firefox') {
                 return await global.backgroundUtils.getColorScheme();
@@ -292,12 +308,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
                 }
                 return;
             }
-            await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: colorScheme}]);
-            // Switching Edge to MV3
-            // if (global.product === 'edge') {
-            //     const page = await this.getChromiumMV2BackgroundPage();
-            //     await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: colorScheme}]);
-            // }
+            await setChromiumColorSchemeOverride(colorScheme);
         };
 
         global.loadTestPage = async (paths, gotoOptions) => {
@@ -310,6 +321,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
         global.fixtureURL = testServer.url;
         global.corsURL = corsServer.url;
         global.loadExcludedPage = async () => {
+            this.pageSocket = null;
             await page.goto(`http://localhost:${TEST_SERVER_PORT}/`);
         };
     }
@@ -331,7 +343,6 @@ export default class CustomJestEnvironment extends TestEnvironment {
             let backgroundSocket = null;
             let devToolsSocket = null;
             let popupSocket = null;
-            let pageSocket = null;
             const requests = new Map();
 
             let onDownloadCallback = null;
@@ -353,7 +364,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
                         this.onPageEventResponse(message.data.uuid);
                     } else if (message.id === null && message.data && message.data.type === 'page') {
                         if (message.data.message === 'page-ready' && message.data.uuid === 'ready-/') {
-                            pageSocket = ws;
+                            this.pageSocket = ws;
                         }
                         this.onPageEventResponse(message.data.uuid);
                     } else if (message.id === null && message.data && message.data.type === 'download') {
@@ -408,9 +419,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
                 return sendToContext(backgroundSocket, type, data);
             }
 
-            function sendToPage(type, data) {
-                return sendToContext(pageSocket, type, data);
-            }
+            const sendToPage = (type, data) => sendToContext(this.pageSocket, type, data);
 
             async function applyDevtoolsConfig(type, fixes) {
                 const promise = awaitForEvent('darkreader-dynamic-theme-ready');
@@ -455,6 +464,35 @@ export default class CustomJestEnvironment extends TestEnvironment {
                     return await sendToPage('firefox-getColorScheme');
                 },
             };
+
+            if (this.global.product === 'firefox') {
+                this.global.snapshotColorScheme = async () => {
+                    const savedPage = this.pageSocket?.readyState === WebSocket.OPEN ? this.pageSocket : null;
+                    const [override, pageOverride] = await Promise.all([
+                        sendToBackground('firefox-getColorSchemeOverride'),
+                        savedPage ? sendToContext(savedPage, 'firefox-getColorSchemeOverride') : undefined,
+                    ]);
+                    return {
+                        override,
+                        pageOverride,
+                        restore: async () => {
+                            const currentPage = this.pageSocket;
+                            try {
+                                if (currentPage?.readyState === WebSocket.OPEN) {
+                                    // Firefox emulates a document, so a replacement document starts without an override.
+                                    await sendToContext(currentPage, 'firefox-emulateColorScheme', currentPage === savedPage ? pageOverride : null);
+                                }
+                            } catch (error) {
+                                if (currentPage?.readyState === WebSocket.OPEN) {
+                                    throw error;
+                                }
+                            } finally {
+                                await sendToBackground('firefox-emulateColorScheme', override);
+                            }
+                        },
+                    };
+                };
+            }
 
             this.global.awaitForEvent = awaitForEvent;
         });

@@ -39,6 +39,11 @@ declare global {
         evaluateScript: (script: (...artgs: any[]) => any, ...args: any[]) => Promise<any>;
     };
     const emulateColorScheme: (value: ColorScheme) => Promise<void>;
+    const snapshotColorScheme: () => Promise<{
+        override: ColorScheme | null;
+        pageOverride?: ColorScheme | null;
+        restore: () => Promise<void>;
+    }>;
     const awaitForEvent: (uuid: string) => Promise<void>;
     const expectPageStyles: (expect: jest.Expect, expectations: StyleExpectations) => Promise<void>;
     const getColorScheme: () => Promise<ColorScheme>;
