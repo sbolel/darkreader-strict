@@ -41,7 +41,7 @@ export async function createTestServer(port) {
 
     /** @type {import('http').RequestListener} */
     function handleRequest(req, res) {
-        const parsedURL = new URL(req.url, 'https://localhost');
+        const parsedURL = new URL(req.url ?? '/', 'https://localhost');
         const pathName = parsedURL.pathname;
 
         if (!paths.hasOwnProperty(pathName)) {
@@ -94,15 +94,14 @@ export async function createTestServer(port) {
      * @returns {Promise<void>}
      */
     function close() {
-        if (!server) {
-            return;
+        if (!server?.listening) {
+            return Promise.resolve();
         }
         return new Promise((resolve) => {
             server.close((err) => {
                 if (err) {
                     console.error(err);
                 }
-                server = null;
                 resolve();
             });
             sockets.forEach((socket) => {
