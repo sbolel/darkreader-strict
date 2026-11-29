@@ -43,11 +43,13 @@ npm run build -- --release --chrome-mv3
 
 The security tests send synthetic requests through the registered background message listener and assert that the network API receives zero calls. The artifact tests build a fresh Chrome MV3 release, require the exact CSP in the generated manifest, and check the worker bundle for network transports and DNS lookups. They also check the injected code and popup bundles. The build produces `build/release/darkreader-chrome-mv3.zip`.
 
-With Chrome installed, run both browser regressions against that release. The CSP test exercises the toolbar popup and the service worker. In each context, an HTTPS fetch and a secure WebSocket must each fail and produce a browser-generated violation of the enforced `connect-src 'none'` directive for the test destination. The stylesheet test serves fixtures through request interception, checks readable and inaccessible rules and a delayed import, and watches the worker for HTTP(S) requests.
+With Chrome installed, use the same command as pull-request CI to build a fresh Chrome MV3 release and run both browser regressions against it.
 
 ```sh
-node --test tests/browser/csp.test.js tests/browser/stylesheet-access.test.js
+npm run test:chrome-mv3:release
 ```
+
+The CSP test exercises the toolbar popup and the service worker. In each context, an HTTPS fetch and a secure WebSocket must each fail and produce a browser-generated violation of the enforced `connect-src 'none'` directive for the test destination. The stylesheet test serves fixtures through request interception, checks readable and inaccessible rules and a delayed import, and watches the worker for HTTP(S) requests.
 
 ## Rebase onto a future upstream release
 

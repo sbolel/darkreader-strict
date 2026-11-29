@@ -1,5 +1,7 @@
-import {execFileSync} from 'node:child_process';
-import {existsSync, readFileSync} from 'node:fs';
+import {execFileSync, spawnSync} from 'node:child_process';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import ts from 'typescript';
 
 import {rootDir, rootPath} from '../../support/test-utils';
@@ -13,6 +15,18 @@ beforeAll(() => {
     execFileSync(process.execPath, ['tasks/cli.js', 'build', '--release', '--chrome-mv3'], {cwd: rootDir, timeout: 180000});
     manifest = JSON.parse(readArtifact('manifest.json'));
 }, 190000);
+
+test('the release build command propagates a failure to write the artifact', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'darkreader-build-'));
+    try {
+        // A file in place of the output directory makes the child build fail on any platform.
+        writeFileSync(join(cwd, 'build'), '');
+        const build = spawnSync(process.execPath, [rootPath('tasks/cli.js'), 'build', '--release', '--chrome-mv3'], {cwd, timeout: 30000});
+        expect(build.status).toBe(13);
+    } finally {
+        rmSync(cwd, {recursive: true, force: true});
+    }
+});
 
 test('manifest confines scripts to the isolated world on permitted sites', () => {
     expect(manifest.name).toBe('Dark Reader Strict');
