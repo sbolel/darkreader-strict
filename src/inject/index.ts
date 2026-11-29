@@ -259,7 +259,7 @@ if (!__THUNDERBIRD__) {
     addEventListener('resume', onResume, {passive: true});
 }
 
-if (location.origin === HOMEPAGE_URL) {
+if (!__CHROMIUM_MV3__ && location.origin === HOMEPAGE_URL) {
     document.addEventListener('__darkreader_activate__', async (e) => {
         const {email, key} = (e as CustomEvent).detail;
         const result = await activateTheme(email, key);

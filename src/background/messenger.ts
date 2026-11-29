@@ -7,6 +7,7 @@ import {fetchStylesheet} from './security/url-policy';
 import {makeFirefoxHappy} from './make-firefox-happy';
 import {ASSERT} from './utils/log';
 
+declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
 
 export interface ExtensionAdapter {
@@ -54,7 +55,7 @@ export default class Messenger {
         ];
         if (
             allowedSenderURL.includes(sender.url!) || (
-                message.type === MessageTypeUItoBG.CHANGE_SETTINGS && (
+                !__CHROMIUM_MV3__ && message.type === MessageTypeUItoBG.CHANGE_SETTINGS && (
                     sender.url?.startsWith(`${HOMEPAGE_URL}/activate/`) ||
                     (__PLUS__ && sender.url?.startsWith(`${HOMEPAGE_URL}/plus/activate/`))
                 )

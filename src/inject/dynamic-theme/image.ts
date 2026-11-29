@@ -8,6 +8,7 @@ import {getHashCode} from '../../utils/text';
 import {addReadyStateCompleteListener, isReadyStateComplete} from '../utils/dom';
 import {logWarn} from '../utils/log';
 
+declare const __CHROMIUM_MV3__: boolean;
 const allowCrossOriginImageFetch = false;
 
 export interface ImageDetails {
@@ -283,10 +284,12 @@ let isBlobURLSupported: boolean | null = null;
 let canUseProxy = false;
 let blobURLCheckRequested = false;
 const blobURLCheckAwaiters: Array<() => void> = [];
-document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseProxy = true, {once: true});
+if (!__CHROMIUM_MV3__) {
+    document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseProxy = true, {once: true});
+}
 
 export async function requestBlobURLCheck(): Promise<void> {
-    if (!canUseProxy) {
+    if (__CHROMIUM_MV3__ || !canUseProxy) {
         return;
     }
     if (blobURLCheckRequested) {

@@ -6,8 +6,11 @@ import {iterateCSSRules} from './css-rules';
 import {defineSheetScope} from './style-scope';
 import {createStyleSheetModifier} from './stylesheet-modifier';
 
+declare const __CHROMIUM_MV3__: boolean;
 let canUseSheetProxy = false;
-document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseSheetProxy = true, {once: true});
+if (!__CHROMIUM_MV3__) {
+    document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseSheetProxy = true, {once: true});
+}
 
 const overrides = new WeakSet<CSSStyleSheet>();
 const overridesBySource = new WeakMap<CSSStyleSheet, CSSStyleSheet>();
@@ -207,6 +210,10 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
     }
 
     function watch(callback: (sheets: CSSStyleSheet[]) => void) {
+        if (__CHROMIUM_MV3__) {
+            watchUsingRAF(callback);
+            return;
+        }
         const onAdoptedSheetsChange = () => {
             canUseSheetProxy = true;
             handleArrayChange(callback);

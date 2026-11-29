@@ -312,13 +312,10 @@ function createStaticStyleOverrides() {
     registerVariablesSheet(variableSheet);
     staticStyleInjector.inject('root-vars', '', 'beginning');
 
-    const enableStyleSheetsProxy = !(fixes && fixes.disableStyleSheetsProxy);
-    const enableCustomElementRegistryProxy = !(fixes && fixes.disableCustomElementRegistryProxy);
-    document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
-    if (__CHROMIUM_MV3__) {
-        // Notify the dedicated injector of the data.
-        document.dispatchEvent(new CustomEvent('__darkreader__stylesheetProxy__arg', {detail: {enableStyleSheetsProxy, enableCustomElementRegistryProxy}}));
-    } else {
+    if (!__CHROMIUM_MV3__) {
+        const enableStyleSheetsProxy = !(fixes && fixes.disableStyleSheetsProxy);
+        const enableCustomElementRegistryProxy = !(fixes && fixes.disableCustomElementRegistryProxy);
+        document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
         const proxyScript = createOrUpdateScript('darkreader--proxy');
         proxyScript.append(`(${injectProxy})(${enableStyleSheetsProxy}, ${enableCustomElementRegistryProxy})`);
         document.head.insertBefore(proxyScript, document.head.querySelector('.darkreader')?.nextSibling ?? document.head.firstElementChild);
@@ -679,7 +676,9 @@ function interceptOldScript({success, failure}: {success: () => void; failure: (
 function disableConflictingPlugins() {
     if (document.documentElement.hasAttribute('data-wp-dark-mode-preset')) {
         const disableWPDarkMode = () => {
-            document.dispatchEvent(new CustomEvent('__darkreader__disableConflictingPlugins'));
+            if (!__CHROMIUM_MV3__) {
+                document.dispatchEvent(new CustomEvent('__darkreader__disableConflictingPlugins'));
+            }
             document.documentElement.classList.remove('wp-dark-mode-active');
             document.documentElement.removeAttribute('data-wp-dark-mode-active');
         };
@@ -1022,7 +1021,9 @@ export function removeDynamicTheme(): void {
         restoreMetaThemeColor();
         selectors.forEach((selector) => removeNode(document.head.querySelector(selector)));
         staticStyleMap = new WeakMap();
-        removeProxy();
+        if (!__CHROMIUM_MV3__) {
+            removeProxy();
+        }
     }
     shadowRootsWithOverrides.forEach((root) => {
         removeNode(root.querySelector('.darkreader--inline'));

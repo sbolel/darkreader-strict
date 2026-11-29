@@ -31,12 +31,6 @@ const jsEntries = [
         reloadType: reload.FULL,
     },
     {
-        src: 'src/inject/dynamic-theme/mv3-proxy.ts',
-        dest: 'inject/proxy.js',
-        reloadType: reload.FULL,
-        platforms: [PLATFORM.CHROMIUM_MV3, PLATFORM.CHROMIUM_MV3_PLUS],
-    },
-    {
         src: 'src/inject/fallback.ts',
         dest: 'inject/fallback.js',
         reloadType: reload.FULL,

@@ -62,6 +62,10 @@ declare const __CHROMIUM_MV3__: boolean;
 if (__CHROMIUM_MV3__) {
     chrome.runtime.onInstalled.addListener(async () => {
         Extension.isFirstLoad = true;
+        const legacy = await chrome.scripting.getRegisteredContentScripts({ids: ['stylesheet-proxy', 'content-scripts']});
+        if (legacy.length > 0) {
+            await chrome.scripting.unregisterContentScripts({ids: legacy.map(({id}) => id)});
+        }
     });
     keepListeningToEvents();
 }
