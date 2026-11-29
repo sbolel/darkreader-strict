@@ -43,10 +43,10 @@ npm run build -- --release --chrome-mv3
 
 The security tests send synthetic requests through the registered background message listener and assert that the network API receives zero calls. The artifact tests build a fresh Chrome MV3 release, require the exact CSP in the generated manifest, and check the worker bundle for network transports and DNS lookups. They also check the injected code and popup bundles. The build produces `build/release/darkreader-chrome-mv3.zip`.
 
-With Chrome installed, run the browser regression against that release. It serves fixture stylesheets through request interception, checks readable and inaccessible rules and a delayed import, and watches the worker for HTTP(S) requests.
+With Chrome installed, run both browser regressions against that release. The CSP test exercises the toolbar popup and the service worker. In each context, an HTTPS fetch and a secure WebSocket must each fail and produce a browser-generated violation of the enforced `connect-src 'none'` directive for the test destination. The stylesheet test serves fixtures through request interception, checks readable and inaccessible rules and a delayed import, and watches the worker for HTTP(S) requests.
 
 ```sh
-node --test tests/browser/stylesheet-access.test.js
+node --test tests/browser/csp.test.js tests/browser/stylesheet-access.test.js
 ```
 
 ## Rebase onto a future upstream release
@@ -79,4 +79,4 @@ Run this from a clean checkout. The commands verify the upstream remote, select 
 
 If a conflict occurs, inspect `git status` and the affected upstream change. After resolving each file, stage it with `git add -- <resolved-file>` and run `git rebase --continue`. To return to the original branch state during a conflict, run `git rebase --abort`.
 
-After a successful rebase, run the build and verification commands above, including the Chrome stylesheet regression. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.
+After a successful rebase, run the build and verification commands above, including both Chrome browser regressions. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.

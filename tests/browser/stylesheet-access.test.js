@@ -1,27 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {fileURLToPath} from 'node:url';
 
-import {launch} from 'puppeteer-core';
-
-import {getChromePath} from './paths.js';
+import {loadChromeMV3Release} from './chrome-mv3-release.js';
 
 test('Chrome MV3 themes readable rules without requesting a second copy of any stylesheet', async (t) => {
-    const browser = await launch({
-        executablePath: await getChromePath(),
-        headless: true,
-        pipe: true,
-        enableExtensions: true,
-        args: [
-            '--enable-unsafe-extension-debugging', '--disable-background-networking', '--disable-sync',
-            '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
-        ],
-    });
-    t.after(() => browser.close());
-    const extensionDir = fileURLToPath(new URL('../../build/release/chrome-mv3', import.meta.url));
-    const id = await browser.installExtension(extensionDir);
-    const worker = await browser.waitForTarget((target) => target.type() === 'service_worker' && target.url().startsWith(`chrome-extension://${id}/`));
-    const session = await worker.createCDPSession();
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const session = await workerTarget.createCDPSession();
     const workerRequests = [];
     session.on('Network.requestWillBeSent', ({request}) => {
         if (/^https?:/.test(request.url)) {
