@@ -1,3 +1,5 @@
+declare const __CHROMIUM_MV3__: boolean;
+
 const localAliases = [
     '127-0-0-1.org.uk',
     '42foo.com',
@@ -52,6 +54,11 @@ export function isLocalHostname(hostname: string): boolean {
 
 const sensitiveDomains = ['1password.com', 'bitwarden.com', 'bitwarden.eu', 'pass.proton.me', 'dashlane.com', 'okta.com', 'duosecurity.com'];
 
+export function hasSensitivePaths(hostname: string): boolean {
+    const host = hostname.replace(/\.$/, '');
+    return host === 'proton.me' || host.endsWith('.proton.me');
+}
+
 export function isRestrictedSensitiveUrl(value?: string): boolean {
     try {
         const url = new URL(value || '');
@@ -61,8 +68,12 @@ export function isRestrictedSensitiveUrl(value?: string): boolean {
             sensitiveDomains.some((domain) => host === domain || host.endsWith(`.${domain}`))) {
             return true;
         }
-        return (host === 'proton.me' || host.endsWith('.proton.me')) && /^\/pass(?:\/|$)/i.test(decodeURIComponent(url.pathname));
+        return hasSensitivePaths(host) && /^\/pass(?:\/|$)/i.test(decodeURIComponent(url.pathname));
     } catch {
         return true;
     }
+}
+
+export function isRestrictedForTheming(url: string): boolean {
+    return (__CHROMIUM_MV3__ || /^https?:/i.test(url)) && isRestrictedSensitiveUrl(url);
 }

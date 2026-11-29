@@ -1,15 +1,13 @@
 import type {Theme} from '../../definitions';
 import {getSVGFilterMatrixValue} from '../../generators/svg-filter';
-import AsyncQueue from '../../utils/async-queue';
 import {getSRGBLightness} from '../../utils/color';
 import type {RGBA} from '../../utils/color';
-import {loadAsBlob, readResponseAsDataURL} from '../../utils/network';
-import {getHashCode} from '../../utils/text';
-import {addReadyStateCompleteListener, isReadyStateComplete} from '../utils/dom';
 import {logWarn} from '../utils/log';
 
+import {getRasterSize, MAX_IMAGE_BYTES, readImageBytes, readInlineImage, toImageDataURL} from './image-data';
+import type {ImageSize} from './image-data';
+
 declare const __CHROMIUM_MV3__: boolean;
-const allowCrossOriginImageFetch = false;
 
 export interface ImageDetails {
     src: string;
@@ -24,133 +22,213 @@ export interface ImageDetails {
     useViewBox?: boolean;
 }
 
-const imageManager = new AsyncQueue();
+const MAX_ACTIVE_IMAGES = 8;
+const MAX_IMAGE_WAITERS = 64;
+const IMAGE_TIMEOUT_MS = 5000;
+const MAX_SOURCE_PIXELS = 1024 * 1024;
+const MAX_SOURCE_EDGE = 4096;
+const MAX_CACHED_IMAGES = 32;
+const MAX_CACHE_CHARACTERS = 2 * 1024 * 1024;
+
+// The content script owns these records. Page storage is shared with the visited site.
+const imageCache = new Map<string, ImageDetails>();
+let cachedCharacters = 0;
+const activeImages = new Map<string, {controller: AbortController; promise: Promise<ImageDetails>; waiters: number}>();
+
+function cacheImage(details: ImageDetails) {
+    cachedCharacters += details.src.length + details.dataURL.length;
+    imageCache.set(details.src, details);
+    while (imageCache.size > MAX_CACHED_IMAGES || cachedCharacters > MAX_CACHE_CHARACTERS) {
+        const oldest: ImageDetails = imageCache.values().next().value!;
+        cachedCharacters -= oldest.src.length + oldest.dataURL.length;
+        imageCache.delete(oldest.src);
+    }
+}
 
 export async function getImageDetails(url: string): Promise<ImageDetails> {
     if (!canAnalyzeImage(url)) {
-        throw new Error('Image URL is restricted');
+        throw new Error('Image URL is restricted or oversized');
     }
-    // eslint-disable-next-line no-async-promise-executor
-    return new Promise<ImageDetails>(async (resolve, reject) => {
-        try {
-            let dataURL = url.startsWith('data:') ? url : await getDataURL(url);
-            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(dataURL);
-            let image: ImageBitmap | HTMLImageElement;
-            let useViewBox = false;
-            if (dataURL.startsWith('data:image/svg+xml')) {
-                const commaIndex = dataURL.indexOf(',');
-                if (commaIndex >= 0) {
-                    let svgText = dataURL.slice(commaIndex + 1);
-                    const encoding = dataURL.slice(0, commaIndex).split(';')[1];
-                    if (encoding === 'base64') {
-                        if (svgText.includes('%')) {
-                            svgText = decodeURIComponent(svgText);
-                        }
-                        svgText = atob(svgText);
-                    } else if (svgText.startsWith('%3c')) {
-                        svgText = decodeURIComponent(svgText);
-                    }
-                    if (svgText.startsWith('<svg ')) {
-                        const closingIndex = svgText.indexOf('>');
-                        const svgOpening = svgText.slice(0, closingIndex + 1).toLocaleLowerCase();
-                        if (svgOpening.includes('viewbox=') && !svgOpening.includes('width=') && !svgOpening.includes('height=')) {
-                            useViewBox = true;
-
-                            // Explicitly set size due to unexpected drawImage() behavior
-                            const viewboxIndex = svgOpening.indexOf('viewbox=');
-                            const quote = svgOpening[viewboxIndex + 8];
-                            const viewboxCloseIndex = svgOpening.indexOf(quote, viewboxIndex + 9);
-                            const viewBox = svgOpening.slice(viewboxIndex + 9, viewboxCloseIndex).split(' ').map((x) => parseFloat(x));
-                            if (viewBox.length === 4 && !viewBox.some((x) => isNaN(x))) {
-                                const width = viewBox[2] - viewBox[0];
-                                const height = viewBox[3] - viewBox[1];
-                                dataURL = `data:image/svg+xml;base64,${btoa(`<svg width="${width}" height="${height}" ${svgText.slice(5)}`)}`;
-                            }
-                        }
-                    }
-                }
-                image = await loadImage(dataURL);
-            } else {
-                image = await tryCreateImageBitmap(blob) ?? await loadImage(dataURL);
-            }
-            imageManager.addTask(() => {
-                const analysis = analyzeImage(image);
-                resolve({
-                    src: url,
-                    dataURL: analysis.isLarge ? '' : dataURL,
-                    width: image.width,
-                    height: image.height,
-                    useViewBox,
-                    ...analysis,
-                });
-            });
-        } catch (error) {
-            reject(error);
+    const cached = imageCache.get(url);
+    if (cached) {
+        return cached;
+    }
+    const pending = activeImages.get(url);
+    if (pending) {
+        if (pending.waiters >= MAX_IMAGE_WAITERS) {
+            throw new Error('Image analysis is busy');
+        }
+        pending.waiters++;
+        return pending.promise;
+    }
+    if (activeImages.size >= MAX_ACTIVE_IMAGES) {
+        throw new Error('Image analysis is busy');
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), IMAGE_TIMEOUT_MS);
+    const promise = Promise.all([readImageDetails(url, controller.signal), requestBlobURLCheck()]).then(([details]) => {
+        if (controller.signal.aborted) {
+            throw new Error('Image analysis cancelled');
+        }
+        cacheImage(details);
+        return details;
+    }).finally(() => {
+        clearTimeout(timer);
+        if (activeImages.get(url)?.controller === controller) {
+            activeImages.delete(url);
         }
     });
+    activeImages.set(url, {controller, promise, waiters: 1});
+    return promise;
 }
 
 export function canAnalyzeImage(url: string): boolean {
+    if (!url || url.length > MAX_IMAGE_BYTES) {
+        return false;
+    }
     if (/^data:image\/[\w.+-]+[;,]/i.test(url)) {
         return true;
     }
     try {
         const parsed = new URL(url);
         return ['https:', 'http:', 'blob:'].includes(parsed.protocol) && !parsed.username && !parsed.password &&
-            location.origin !== 'null' && (parsed.origin === location.origin || allowCrossOriginImageFetch);
+            location.origin !== 'null' && parsed.origin === location.origin;
     } catch {
         return false;
     }
 }
 
-async function getDataURL(url: string): Promise<string> {
+async function fetchImage(url: string, signal: AbortSignal) {
     const response = await fetch(url, {
-        mode: allowCrossOriginImageFetch ? 'cors' : 'same-origin',
+        mode: 'same-origin',
         credentials: 'omit',
         referrerPolicy: 'no-referrer',
         redirect: 'error',
+        signal,
     });
-    if (!response.ok || !/^image\/[\w.+-]+(?:;|$)/i.test(response.headers.get('Content-Type') || '')) {
+    const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() || '';
+    if (!response.ok || !/^image\/[\w.+-]+$/.test(type)) {
+        void response.body?.cancel().catch(() => {});
         throw new Error('Expected an image response');
     }
-    return await readResponseAsDataURL(response);
+    return {type, bytes: await readImageBytes(response, MAX_IMAGE_BYTES, signal)};
 }
 
-async function tryCreateImageBitmap(blob: Blob) {
+function prepareSVG(bytes: Uint8Array<ArrayBuffer>) {
+    const source = new TextDecoder().decode(bytes);
+    if (/<!DOCTYPE|<\?xml-stylesheet/i.test(source)) {
+        throw new Error('Unsupported SVG document for analysis');
+    }
+    const doc = new DOMParser().parseFromString(source, 'image/svg+xml');
+    const svg = doc.documentElement;
+    if (svg.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg') {
+        throw new Error('Invalid SVG image');
+    }
+    // A stylesheet or animation can override even explicit viewport attributes.
+    if (svg.hasAttribute('style') || svg.querySelector('style, link, animate, set')) {
+        throw new Error('SVG viewport cannot be bounded');
+    }
+    const viewBox = svg.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
+    const useViewBox = !svg.hasAttribute('width') && !svg.hasAttribute('height') && viewBox?.length === 4 &&
+        viewBox.every(Number.isFinite) && viewBox[2] > 0 && viewBox[3] > 0;
+    const pixelDimension = (value: string | null) => value && /^(?:\d+(?:\.\d*)?|\.\d+)(?:px)?$/.test(value.trim()) ? parseFloat(value) : NaN;
+    const width = useViewBox ? viewBox![2] : pixelDimension(svg.getAttribute('width'));
+    const height = useViewBox ? viewBox![3] : pixelDimension(svg.getAttribute('height'));
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        throw new Error('SVG viewport cannot be bounded');
+    }
+    if (useViewBox && !exceedsPixelBudget({width, height})) {
+        // Preserve the viewBox ratio when drawing an SVG without explicit dimensions.
+        svg.setAttribute('width', String(viewBox![2]));
+        svg.setAttribute('height', String(viewBox![3]));
+        bytes = new TextEncoder().encode(new XMLSerializer().serializeToString(svg));
+        if (bytes.length > MAX_IMAGE_BYTES) {
+            throw new Error('SVG exceeds the byte limit');
+        }
+    }
+    return {bytes, size: {width, height}, useViewBox: Boolean(useViewBox)};
+}
+
+function exceedsPixelBudget({width, height}: ImageSize) {
+    return width > MAX_SOURCE_EDGE || height > MAX_SOURCE_EDGE || width * height > MAX_SOURCE_PIXELS;
+}
+
+async function readImageDetails(url: string, signal: AbortSignal): Promise<ImageDetails> {
+    const input = /^data:/i.test(url) ? readInlineImage(url) : await fetchImage(url, signal);
+    if (signal.aborted) {
+        throw new Error('Image analysis cancelled');
+    }
+    let {bytes} = input;
+    let size = getRasterSize(bytes);
+    let useViewBox = false;
+    if (!size) {
+        if (input.type !== 'image/svg+xml') {
+            throw new Error('Unsupported image format for analysis');
+        }
+        ({bytes, size, useViewBox} = prepareSVG(bytes));
+    }
+    const unchanged = {src: url, dataURL: '', useViewBox, isDark: false, isLight: false, isTransparent: false, isLarge: true};
+    if (size && exceedsPixelBudget(size)) {
+        return {...unchanged, ...size};
+    }
+    const dataURL = toImageDataURL(input.type, bytes);
+    const image = await loadImage(dataURL, signal);
     try {
-        return await createImageBitmap(blob);
-    } catch (err) {
-        logWarn(`Unable to create image bitmap for type ${blob.type}: ${String(err)}`);
-        return null;
+        if (signal.aborted) {
+            throw new Error('Image analysis cancelled');
+        }
+        const {naturalWidth: width, naturalHeight: height} = image;
+        if (exceedsPixelBudget({width, height})) {
+            return {...unchanged, width, height};
+        }
+        const analysis = analyzeImage(image);
+        return {src: url, dataURL: analysis.isLarge ? '' : dataURL, width, height, useViewBox, ...analysis};
+    } finally {
+        image.removeAttribute('src');
     }
 }
 
-const INCOMPLETE_DOC_LOADING_IMAGE_LIMIT = 256;
-let loadingImagesCount = 0;
-
-async function loadImage(url: string): Promise<HTMLImageElement> {
+function loadImage(url: string, signal: AbortSignal): Promise<HTMLImageElement> {
     return new Promise<HTMLImageElement>((resolve, reject) => {
         const image = new Image();
-        image.onload = () => resolve(image);
-        image.onerror = () => reject(`Unable to load image ${url}`);
-        if (++loadingImagesCount <= INCOMPLETE_DOC_LOADING_IMAGE_LIMIT || isReadyStateComplete()) {
-            image.src = url;
-        } else {
-            addReadyStateCompleteListener(() => image.src = url);
+        image.decoding = 'async';
+        function cleanUp() {
+            image.onload = null;
+            image.onerror = null;
+            signal.removeEventListener('abort', onAbort);
         }
+
+        function onAbort() {
+            cleanUp();
+            image.removeAttribute('src');
+            reject(new Error('Image analysis cancelled'));
+        }
+        if (signal.aborted) {
+            onAbort();
+            return;
+        }
+        signal.addEventListener('abort', onAbort);
+        image.onload = () => {
+            cleanUp();
+            resolve(image);
+        };
+        image.onerror = () => {
+            cleanUp();
+            image.removeAttribute('src');
+            reject(new Error('Unable to load image'));
+        };
+        image.src = url;
     });
 }
 
-const MAX_ANALYSIS_PIXELS_COUNT = 32 * 32;
+const ANALYSIS_SIZE = 32;
 let canvas: HTMLCanvasElement | OffscreenCanvas | null;
 let context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
 
 function createCanvas() {
-    const maxWidth = MAX_ANALYSIS_PIXELS_COUNT;
-    const maxHeight = MAX_ANALYSIS_PIXELS_COUNT;
     canvas = document.createElement('canvas');
-    canvas.width = maxWidth;
-    canvas.height = maxHeight;
+    canvas.width = ANALYSIS_SIZE;
+    canvas.height = ANALYSIS_SIZE;
     context = canvas.getContext('2d', {willReadFrequently: true})!;
     context.imageSmoothingEnabled = false;
 }
@@ -162,20 +240,12 @@ function removeCanvas() {
 
 const LARGE_IMAGE_PIXELS_COUNT = 512 * 512;
 
-function analyzeImage(image: ImageBitmap | HTMLImageElement) {
+function analyzeImage(image: HTMLImageElement) {
     if (!canvas) {
         createCanvas();
     }
 
-    let sw: number;
-    let sh: number;
-    if (image instanceof HTMLImageElement) {
-        sw = image.naturalWidth;
-        sh = image.naturalHeight;
-    } else {
-        sw = image.width;
-        sh = image.height;
-    }
+    const {naturalWidth: sw, naturalHeight: sh} = image;
 
     if (sw === 0 || sh === 0) {
         logWarn('Image is empty');
@@ -190,8 +260,7 @@ function analyzeImage(image: ImageBitmap | HTMLImageElement) {
 
     const isLarge = sw * sh > LARGE_IMAGE_PIXELS_COUNT;
 
-    const sourcePixelsCount = sw * sh;
-    const k = Math.min(1, Math.sqrt(MAX_ANALYSIS_PIXELS_COUNT / sourcePixelsCount));
+    const k = Math.min(1, ANALYSIS_SIZE / Math.max(sw, sh));
     const width = Math.ceil(sw * k);
     const height = Math.ceil(sh * k);
     context!.clearRect(0, 0, width, height);
@@ -282,34 +351,33 @@ function analyzeImage(image: ImageBitmap | HTMLImageElement) {
 let isBlobURLSupported: boolean | null = null;
 
 let canUseProxy = false;
-let blobURLCheckRequested = false;
-const blobURLCheckAwaiters: Array<() => void> = [];
+let blobURLCheck: Promise<void> | null = null;
+let cancelBlobURLCheck: (() => void) | null = null;
 if (!__CHROMIUM_MV3__) {
     document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseProxy = true, {once: true});
 }
 
-export async function requestBlobURLCheck(): Promise<void> {
-    if (__CHROMIUM_MV3__ || !canUseProxy) {
+function requestBlobURLCheck() {
+    if (__CHROMIUM_MV3__ || !canUseProxy || isBlobURLSupported != null) {
         return;
     }
-    if (blobURLCheckRequested) {
-        return await new Promise<void>((resolve) => blobURLCheckAwaiters.push(resolve));
+    if (!blobURLCheck) {
+        blobURLCheck = new Promise<void>((resolve) => {
+            const finish = (allowed: boolean) => {
+                clearTimeout(timer);
+                document.removeEventListener('__darkreader__blobURLCheckResponse', onResponse);
+                cancelBlobURLCheck = null;
+                isBlobURLSupported = allowed;
+                resolve();
+            };
+            const onResponse = (e: Event) => finish((e as CustomEvent).detail?.blobURLAllowed === true);
+            cancelBlobURLCheck = () => finish(false);
+            const timer = setTimeout(cancelBlobURLCheck, 1000);
+            document.addEventListener('__darkreader__blobURLCheckResponse', onResponse);
+            document.dispatchEvent(new CustomEvent('__darkreader__blobURLCheckRequest'));
+        });
     }
-    blobURLCheckRequested = true;
-
-    await new Promise<void>((resolve) => {
-        document.addEventListener('__darkreader__blobURLCheckResponse', ((e: CustomEvent) => {
-            isBlobURLSupported = e.detail.blobURLAllowed;
-            resolve();
-            blobURLCheckAwaiters.forEach((r) => r());
-            blobURLCheckAwaiters.splice(0);
-        }) as EventListener, {once: true});
-        document.dispatchEvent(new CustomEvent('__darkreader__blobURLCheckRequest'));
-    });
-}
-
-export function isBlobURLCheckResultReady(): boolean {
-    return isBlobURLSupported != null || !canUseProxy;
+    return blobURLCheck;
 }
 
 function onCSPError(err: SecurityPolicyViolationEvent) {
@@ -340,7 +408,7 @@ export function getFilteredImageURL({dataURL, width, height, useViewBox, src}: I
         '</svg>',
     ].join('');
 
-    if (!isBlobURLSupported) {
+    if (!isBlobURLSupported || (!filteredImageURLs.has(src) && filteredImageURLs.size >= MAX_CACHED_IMAGES)) {
         return `data:image/svg+xml;base64,${btoa(svg)}`;
     }
 
@@ -384,56 +452,37 @@ function escapeXML(str: string): string {
     return str.replace(/[<>&'"]/g, (c: string) => xmlEscapeChars[c] ?? c);
 }
 
-const dataURLBlobURLs = new Map<number, string>();
+const dataURLBlobURLs = new Map<string, string>();
 
-function tryConvertDataURLToBlobSync(dataURL: string): Blob | null {
-    const colonIndex = dataURL.indexOf(':');
-    const semicolonIndex = dataURL.indexOf(';', colonIndex + 1);
-    const commaIndex = dataURL.indexOf(',', semicolonIndex + 1);
-    const encoding = dataURL.substring(semicolonIndex + 1, commaIndex).toLocaleLowerCase();
-    const mediaType = dataURL.substring(colonIndex + 1, semicolonIndex);
-
-    // It should be possible to easily convert UTF-8,
-    // though it is unclear if decodeURIComponent will be necessary
-    // and if it will be performant enough for big Data URLs
-    if (encoding !== 'base64' || !mediaType) {
+export function tryConvertDataURLToBlobURL({src, dataURL}: ImageDetails): string | null {
+    if (!isBlobURLSupported || !dataURL) {
         return null;
     }
-    let base64Content = dataURL.substring(commaIndex + 1);
-    if (base64Content.includes('%')) {
-        base64Content = decodeURIComponent(base64Content);
+    const cached = dataURLBlobURLs.get(src);
+    if (cached) {
+        return cached;
     }
-    const characters = atob(base64Content);
-    const bytes = new Uint8Array(characters.length);
-    for (let i = 0; i < characters.length; i++) {
-        bytes[i] = characters.charCodeAt(i);
-    }
-    return new Blob([bytes], {type: mediaType});
-}
-
-export async function tryConvertDataURLToBlobURL(dataURL: string): Promise<string | null> {
-    if (!isBlobURLSupported) {
+    if (dataURLBlobURLs.size >= MAX_CACHED_IMAGES) {
         return null;
     }
-    const hash = getHashCode(dataURL);
-    let blobURL = dataURLBlobURLs.get(hash);
-    if (blobURL) {
-        return blobURL;
-    }
-
-    let blob = tryConvertDataURLToBlobSync(dataURL);
-    if (!blob) {
-        const response = await fetch(dataURL);
-        blob = await response.blob();
-    }
-
-    blobURL = URL.createObjectURL(blob);
-    dataURLBlobURLs.set(hash, blobURL);
+    // Analysis produces a byte-bounded, base64-encoded data URL.
+    const type = dataURL.slice(5, dataURL.indexOf(';'));
+    const binary = atob(dataURL.slice(dataURL.indexOf(',') + 1));
+    const blob = new Blob([Uint8Array.from(binary, (c) => c.charCodeAt(0))], {type});
+    const blobURL = URL.createObjectURL(blob);
+    dataURLBlobURLs.set(src, blobURL);
     return blobURL;
 }
 
 export function cleanImageProcessingCache(): void {
-    imageManager && imageManager.stop();
+    for (const {controller} of activeImages.values()) {
+        controller.abort();
+    }
+    activeImages.clear();
+    imageCache.clear();
+    cachedCharacters = 0;
+    cancelBlobURLCheck?.();
+    blobURLCheck = null;
     removeCanvas();
     filteredImageURLs.forEach(({url}) => URL.revokeObjectURL(url));
     filteredImageURLs.clear();

@@ -1,8 +1,10 @@
-import {isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import {MessageTypeCStoBG} from '../utils/message';
+import {createDocumentPolicy} from './document-policy';
 
 // Check before starting observers, reading storage or loading the theme engine.
 // Chrome's manifest patterns cannot express every IP literal or single-label host.
-if (!isRestrictedSensitiveUrl(location.href) && !Array.from(location.ancestorOrigins).some(isRestrictedSensitiveUrl)) {
+const policy = createDocumentPolicy(window);
+if (policy) {
+    window.__darkreader__documentPolicy = policy;
     chrome.runtime.sendMessage({type: MessageTypeCStoBG.REQUEST_INJECTION});
 }

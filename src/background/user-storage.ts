@@ -1,31 +1,37 @@
 import {ThemeEngine} from '../generators/theme-engines';
 import {DEFAULT_SETTINGS, DEFAULT_THEME} from '../defaults';
 import type {UserSettings} from '../definitions';
-import {debounce} from '../utils/debounce';
-import {PromiseBarrier} from '../utils/promise-barrier';
 import {isURLMatched} from '../utils/url';
 import {validateSettings} from '../utils/validation';
 
-import {readSyncStorage, readLocalStorage, writeSyncStorage, writeLocalStorage, removeSyncStorage, removeLocalStorage} from './utils/extension-api';
+import {readSyncStorage, readLocalStorage, writeSyncStorage, writeLocalStorage, writeLocalSettings, removeSyncStorage, removeLocalStorage} from './utils/extension-api';
 import {logWarn} from './utils/log';
 
 
 const SAVE_TIMEOUT = 1000;
 
 export default class UserStorage {
-    private static loadBarrier: PromiseBarrier<UserSettings, void>;
-    private static saveStorageBarrier: PromiseBarrier<void, void> | null;
+    private static loading: Promise<void> | null = null;
+    private static scheduledSave: Promise<void> | null = null;
+    private static saves = Promise.resolve();
     static settings: Readonly<UserSettings>;
 
     static async loadSettings(): Promise<void> {
         if (!UserStorage.settings) {
-            UserStorage.settings = {...await UserStorage.loadSettingsFromStorage(), fetchNews: false, syncSitesFixes: false};
+            UserStorage.loading ??= UserStorage.loadSettingsFromStorage().then((settings) => {
+                UserStorage.settings = settings;
+            }).finally(() => {
+                UserStorage.loading = null;
+            });
+            await UserStorage.loading;
         }
     }
 
     private static fillDefaults(settings: UserSettings) {
         settings.theme = {...DEFAULT_THEME, ...settings.theme};
         settings.time = {...DEFAULT_SETTINGS.time, ...settings.time};
+        settings.automation = {...DEFAULT_SETTINGS.automation, ...settings.automation};
+        settings.location = {...DEFAULT_SETTINGS.location, ...settings.location};
         settings.presets.forEach((preset) => {
             preset.theme = {...DEFAULT_THEME, ...preset.theme};
         });
@@ -48,7 +54,7 @@ export default class UserStorage {
     private static migrateAutomationSettings(settings: UserSettings): void {
         if (typeof settings.automation === 'string') {
             const automationMode = settings.automation;
-            const automationBehavior: UserSettings['automation']['behavior'] = (settings as any).automationBehaviour;
+            const automationBehavior: UserSettings['automation']['behavior'] = (settings as any).automationBehaviour ?? DEFAULT_SETTINGS.automation.behavior;
             if (settings.automation === '') {
                 settings.automation = {
                     enabled: false,
@@ -90,117 +96,118 @@ export default class UserStorage {
         });
     }
 
-    private static async loadSettingsFromStorage(): Promise<UserSettings> {
-        if (UserStorage.loadBarrier) {
-            return await UserStorage.loadBarrier.entry();
+    private static normalizeSettings(stored: UserSettings): UserSettings {
+        UserStorage.migrateAutomationSettings(stored);
+        const {settings, errors} = validateSettings(stored);
+        errors.forEach((error) => logWarn(error));
+        const normalized = {...DEFAULT_SETTINGS, ...settings, fetchNews: false, syncSitesFixes: false};
+        UserStorage.migrateBuiltInSVGFilterToCSSFilter(normalized);
+        UserStorage.fillDefaults(normalized);
+        return normalized;
+    }
+
+    private static async migrateSiteLists(settings: UserSettings, sync: boolean): Promise<UserSettings> {
+        if (settings.schemeVersion >= 2) {
+            return settings;
         }
-        UserStorage.loadBarrier = new PromiseBarrier();
-
-        let local = await readLocalStorage(DEFAULT_SETTINGS);
-
-        if (local.schemeVersion < 2) {
-            const sync = local.syncSettings ? await readSyncStorage({schemeVersion: 0}) : null;
-            if (!sync || sync.schemeVersion < 2) {
-                const deprecatedDefaults = {
-                    siteList: [],
-                    siteListEnabled: [],
-                    applyToListedOnly: false,
-                };
-                const localDeprecated = await readLocalStorage(deprecatedDefaults);
-                const localTransformed = UserStorage.migrateSiteListsV2(localDeprecated);
-                await writeLocalStorage({schemeVersion: 2, ...localTransformed});
+        const deprecatedDefaults = {
+            siteList: null as string[] | null,
+            siteListEnabled: null as string[] | null,
+            applyToListedOnly: null as boolean | null,
+        };
+        const deprecated = sync ? await readSyncStorage(deprecatedDefaults) : await readLocalStorage(deprecatedDefaults);
+        if (!deprecated) {
+            throw new Error('Could not read legacy settings');
+        }
+        const hasLegacyLists = Object.values(deprecated).some((value) => value !== null);
+        const migrated = {schemeVersion: 2, ...(hasLegacyLists ? UserStorage.migrateSiteListsV2(deprecated) : {})};
+        if (sync) {
+            await writeSyncStorage(migrated);
+            if (hasLegacyLists) {
+                await removeSyncStorage(Object.keys(deprecatedDefaults));
+            }
+        } else {
+            await writeLocalStorage(migrated);
+            if (hasLegacyLists) {
                 await removeLocalStorage(Object.keys(deprecatedDefaults));
-
-                if (local.syncSettings) {
-                    const syncDeprecated = await readSyncStorage(deprecatedDefaults);
-                    const syncTransformed = UserStorage.migrateSiteListsV2(syncDeprecated);
-                    await writeSyncStorage({schemeVersion: 2, ...syncTransformed});
-                    await removeSyncStorage(Object.keys(deprecatedDefaults));
-                }
-
-                local = await readLocalStorage(DEFAULT_SETTINGS);
             }
         }
+        return {...settings, ...migrated};
+    }
 
-        const {errors: localCfgErrors} = validateSettings(local);
-        localCfgErrors.forEach((err) => logWarn(err));
-        if (local.syncSettings == null) {
-            local.syncSettings = DEFAULT_SETTINGS.syncSettings;
-        }
+    private static async loadSettingsFromStorage(): Promise<UserSettings> {
+        const defaults = {...DEFAULT_SETTINGS, automationBehaviour: DEFAULT_SETTINGS.automation.behavior};
+        const local = UserStorage.normalizeSettings(await UserStorage.migrateSiteLists(await readLocalStorage(defaults), false));
         if (!local.syncSettings) {
-            UserStorage.migrateAutomationSettings(local);
-            UserStorage.migrateBuiltInSVGFilterToCSSFilter(local);
-            UserStorage.fillDefaults(local);
-            UserStorage.loadBarrier.resolve(local);
             return local;
         }
-
-        const $sync = await readSyncStorage(DEFAULT_SETTINGS);
-        if (!$sync) {
-            logWarn('Sync settings are missing');
-            local.syncSettings = false;
-            UserStorage.set({syncSettings: false});
-            UserStorage.saveSyncSetting(false);
-            UserStorage.loadBarrier.resolve(local);
-            return local;
+        const synced = await readSyncStorage(defaults);
+        if (synced) {
+            try {
+                return UserStorage.normalizeSettings(await UserStorage.migrateSiteLists(synced, true));
+            } catch {
+                logWarn('Could not migrate synchronized settings');
+            }
         }
+        local.syncSettings = false;
+        await writeLocalStorage({syncSettings: false});
+        return local;
+    }
 
-        const {errors: syncCfgErrors} = validateSettings($sync);
-        syncCfgErrors.forEach((err) => logWarn(err));
-
-        UserStorage.migrateAutomationSettings($sync);
-        UserStorage.migrateBuiltInSVGFilterToCSSFilter($sync);
-        UserStorage.fillDefaults($sync);
-
-        UserStorage.loadBarrier.resolve($sync);
-        return $sync;
+    private static enqueueSave(operation: () => Promise<void>): Promise<void> {
+        const result = UserStorage.saves.then(operation);
+        UserStorage.saves = result.catch(() => { /* A failed save must not prevent a later retry. */ });
+        return result;
     }
 
     static async saveSettings(): Promise<void> {
         if (!UserStorage.settings) {
-            // This path is never taken because Extension always calls UserStorage.loadSettings()
-            // before calling UserStorage.saveSettings().
-            logWarn('Could not save settings into storage because the settings are missing.');
+            logWarn('Could not save settings because the settings are missing.');
             return;
         }
-        await UserStorage.saveSettingsIntoStorage();
+        // Coalesce changes during the delay. A change during an in-flight write
+        // schedules another save behind it, using the latest settings at that time.
+        UserStorage.scheduledSave ??= new Promise<void>((resolve) => setTimeout(resolve, SAVE_TIMEOUT)).then(() => {
+            UserStorage.scheduledSave = null;
+            return UserStorage.enqueueSave(() => UserStorage.persistSettings(false));
+        });
+        return UserStorage.scheduledSave;
     }
 
-    static async saveSyncSetting(sync: boolean): Promise<void> {
-        const obj = {syncSettings: sync};
-        await writeLocalStorage(obj);
-        try {
-            await writeSyncStorage(obj);
-        } catch (err) {
-            logWarn('Settings synchronization was disabled due to error:', chrome.runtime.lastError);
-            UserStorage.set({syncSettings: false});
-        }
+    static saveSyncSetting(sync: boolean): Promise<void> {
+        return UserStorage.enqueueSave(async () => {
+            if (UserStorage.settings.syncSettings === sync) {
+                await UserStorage.persistSettings(true);
+            }
+        });
     }
 
-    private static saveSettingsIntoStorage = debounce(SAVE_TIMEOUT, async () => {
-        if (UserStorage.saveStorageBarrier) {
-            await UserStorage.saveStorageBarrier.entry();
-            return;
-        }
-        UserStorage.saveStorageBarrier = new PromiseBarrier();
-
-        const settings = UserStorage.settings;
+    private static async persistSettings(syncPreferenceChanged: boolean): Promise<void> {
+        const live = UserStorage.settings;
+        const {settings} = validateSettings(live);
         if (settings.syncSettings) {
             try {
                 await writeSyncStorage(settings);
-            } catch (err) {
-                logWarn('Settings synchronization was disabled due to error:', chrome.runtime.lastError);
-                UserStorage.set({syncSettings: false});
-                await UserStorage.saveSyncSetting(false);
-                await writeLocalStorage(settings);
+            } catch {
+                logWarn('Could not synchronize settings. Saving locally.');
+                if (UserStorage.settings === live) {
+                    UserStorage.set({syncSettings: false});
+                }
+                await writeLocalSettings({...settings, syncSettings: false});
+                return;
             }
+            await writeLocalSettings(settings);
         } else {
-            await writeLocalStorage(settings);
+            await writeLocalSettings(settings);
+            if (syncPreferenceChanged) {
+                try {
+                    await writeSyncStorage({syncSettings: false});
+                } catch {
+                    logWarn('Could not synchronize the disabled sync preference.');
+                }
+            }
         }
-
-        UserStorage.saveStorageBarrier.resolve();
-        UserStorage.saveStorageBarrier = null;
-    });
+    }
 
     static set($settings: Partial<UserSettings>): void {
         if (!UserStorage.settings) {
@@ -210,32 +217,35 @@ export default class UserStorage {
             return;
         }
 
-        const filterSiteList = (siteList: string[]) => {
-            if (!Array.isArray(siteList)) {
-                const list: string[] = [];
-                for (const key in (siteList as string[])) {
-                    const index = Number(key);
-                    if (!isNaN(index)) {
-                        list[index] = siteList[key];
-                    }
-                }
-                siteList = list;
+        const filterSiteList = (siteList: string[]) => siteList.filter((pattern) => {
+            try {
+                isURLMatched('https://google.com/', pattern);
+                isURLMatched('[::1]:1337', pattern);
+                return pattern !== '/';
+            } catch {
+                logWarn('Excluded an invalid site-list pattern');
+                return false;
             }
-            return siteList.filter((pattern) => {
-                let isOK = false;
-                try {
-                    isURLMatched('https://google.com/', pattern);
-                    isURLMatched('[::1]:1337', pattern);
-                    isOK = true;
-                } catch (err) {
-                    logWarn(`Pattern "${pattern}" excluded`);
-                }
-                return isOK && pattern !== '/';
-            });
-        };
+        });
 
-        const {enabledFor, disabledFor} = $settings;
-        const updatedSettings = {...UserStorage.settings, ...$settings, fetchNews: false, syncSitesFixes: false};
+        const {settings, errors} = validateSettings($settings);
+        errors.forEach((error) => logWarn(error));
+        const previous = UserStorage.settings;
+        const {enabledFor, disabledFor} = settings;
+        const updatedSettings = {
+            ...previous, ...settings,
+            theme: {...previous.theme, ...settings.theme},
+            automation: {...previous.automation, ...settings.automation},
+            time: {...previous.time, ...settings.time},
+            location: {...previous.location, ...settings.location},
+            fetchNews: false, syncSitesFixes: false,
+        };
+        settings.presets?.forEach((preset) => {
+            preset.theme = {...DEFAULT_THEME, ...preset.theme};
+        });
+        settings.customThemes?.forEach((site) => {
+            site.theme = {...DEFAULT_THEME, ...site.theme};
+        });
         if (enabledFor) {
             updatedSettings.enabledFor = filterSiteList(enabledFor);
         }

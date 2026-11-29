@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import test from 'node:test';
 
 import {loadChromeMV3Release} from './chrome-mv3-release.js';
@@ -72,4 +75,69 @@ test('Chrome MV3 enforces the extension connection policy', async (t) => {
             });
         }
     }
+
+    await t.test('popup renders with packaged styles and fonts and denies remote subresources', async () => {
+        assert.ok(await popup.evaluate(async () => {
+            const fonts = await document.fonts.load('12px "Open Sans"');
+            return fonts.length > 0 && fonts.every((font) => font.status === 'loaded') &&
+                [...document.styleSheets].some((sheet) => sheet.href?.startsWith(location.origin) && sheet.cssRules.length > 0);
+        }));
+        const violations = await popup.evaluate(() => new Promise((resolve, reject) => {
+            const reports = {};
+            const timer = setTimeout(() => reject(new Error(`Missing subresource violations: ${ JSON.stringify(reports)}`)), 5000);
+            const root = document.createElement('div');
+            function onViolation(event) {
+                if (event.isTrusted && event.disposition === 'enforce' && event.blockedURI.startsWith('https:') &&
+                    new URL(event.blockedURI).hostname.endsWith('.resources.invalid')) {
+                    reports[new URL(event.blockedURI).hostname.split('.')[0]] = event.effectiveDirective;
+                    if (Object.keys(reports).length === 4) {
+                        clearTimeout(timer);
+                        document.removeEventListener('securitypolicyviolation', onViolation);
+                        root.remove();
+                        resolve(reports);
+                    }
+                }
+            }
+            document.addEventListener('securitypolicyviolation', onViolation);
+            const style = document.createElement('link');
+            style.rel = 'stylesheet';
+            style.href = 'https://style.resources.invalid/';
+            const image = new Image();
+            image.src = 'https://image.resources.invalid/';
+            const frame = document.createElement('iframe');
+            frame.src = 'https://frame.resources.invalid/';
+            root.append(style, image, frame);
+            document.body.append(root);
+            new FontFace('OfflineFixture', 'url(https://font.resources.invalid/)').load().catch(() => {});
+        }));
+        assert.deepEqual(violations, {style: 'style-src-elem', image: 'img-src', frame: 'frame-src', font: 'font-src'});
+    });
+
+    await t.test('the packaged settings control exports a local JSON download', {timeout: 20000}, async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'darkreader-download-'));
+        try {
+            const session = await browser.target().createCDPSession();
+            await session.send('Browser.setDownloadBehavior', {behavior: 'allow', downloadPath: dir, eventsEnabled: true});
+            const completed = new Promise((resolve, reject) => {
+                session.on('Browser.downloadProgress', ({state}) => {
+                    if (state === 'completed') {
+                        resolve();
+                    } else if (state === 'canceled') {
+                        reject(new Error('Settings download canceled'));
+                    }
+                });
+            });
+            const options = await browser.newPage();
+            await options.goto(await worker.evaluate(() => chrome.runtime.getURL('/ui/options/index.html')));
+            await options.waitForSelector('.settings-icon-advanced');
+            await options.click('.settings-icon-advanced');
+            await options.click('.advanced__export-settings-button');
+            await completed;
+            const backup = JSON.parse(await readFile(join(dir, 'Dark-Reader-Settings.json'), 'utf8'));
+            assert.equal(backup.syncSitesFixes, false);
+            assert.ok(Array.isArray(backup.disabledFor));
+        } finally {
+            await rm(dir, {recursive: true, force: true});
+        }
+    });
 });

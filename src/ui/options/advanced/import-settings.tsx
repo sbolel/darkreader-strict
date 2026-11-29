@@ -1,10 +1,11 @@
 import {m} from 'malevic';
 import {getContext} from 'malevic/dom';
 
-import type {UserSettings, ViewProps} from '../../../definitions';
-import {validateSettings} from '../../../utils/validation';
+import type {ViewProps} from '../../../definitions';
 import {Button, ControlGroup, MessageBox} from '../../controls';
 import {openFile} from '../../utils';
+
+import {readSettingsBackup} from './settings-backup';
 
 export function ImportSettings(props: ViewProps): Malevic.Child {
     const context = getContext();
@@ -49,21 +50,14 @@ export function ImportSettings(props: ViewProps): Malevic.Child {
 
     function importSettings() {
         openFile({extensions: ['json']}, (result: string) => {
-            try {
-                const content: UserSettings = JSON.parse(result);
-                const {settings, errors} = validateSettings(content);
-                const count = errors.length;
-                if (count) {
-                    console.error('Could not validate imported settings', errors, result, content);
-                    showDialog(`The given file has incorrect JSON: ${count > 1 ? `${count} errors, including ${errors[0]}` : errors[0]}`);
-                    return;
-                }
-                props.actions.changeSettings(settings);
-                showDialog('Settings imported');
-            } catch (err) {
-                console.error(err);
-                showDialog('Failed to read file');
+            const {settings, errors} = readSettingsBackup(result);
+            if (errors.length) {
+                console.error('Could not import settings', errors);
+                showDialog(`Could not import settings. ${errors[0]}`);
+                return;
             }
+            props.actions.changeSettings(settings);
+            showDialog('Settings imported');
         });
     }
 

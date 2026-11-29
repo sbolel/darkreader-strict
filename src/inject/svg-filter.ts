@@ -1,7 +1,10 @@
 import {createNodeAsap, removeNode} from './utils/dom';
 
+let cancelPending: (() => void) | undefined;
+
 export function createOrUpdateSVGFilter(svgMatrix: string, svgReverseMatrix: string): void {
-    createNodeAsap({
+    cancelPending?.();
+    cancelPending = createNodeAsap({
         selectNode: () => document.getElementById('dark-reader-svg')!,
         createNode: (target) => {
             const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -58,5 +61,7 @@ export function createOrUpdateSVGFilter(svgMatrix: string, svgReverseMatrix: str
 }
 
 export function removeSVGFilter(): void {
+    cancelPending?.();
+    cancelPending = undefined;
     removeNode(document.getElementById('dark-reader-svg'));
 }

@@ -9,7 +9,7 @@ permissions:
 
 jobs:
   chrome-mv3-release:
-    name: CSP and stylesheet browser tests
+    name: Chrome MV3 release browser tests
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -24,3 +24,4 @@ jobs:
 
       - run: npm ci
       - run: npm run test:chrome-mv3:release
+      - run: python3 tasks/verify-chrome-mv3-release.py

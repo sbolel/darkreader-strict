@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {loadChromeMV3Release} from './chrome-mv3-release.js';
+
+test('Chrome MV3 checks intermediate paths, revokes only their descendants and rejects late renderer startup', async (t) => {
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const worker = await workerTarget.worker();
+    // The helper disables DNS. Every response is supplied here, including the
+    // synthetic origin needed to match the shipped path-sensitive rule.
+    const ordinary = 'https://frames.example.org';
+    const sensitive = 'https://frame-fixture.proton.me';
+    const top = `${ordinary}/top`;
+    const intermediate = `${sensitive}/mail`;
+    const readableChild = `${sensitive}/child`;
+    const unreadableChild = `${ordinary}/cross-origin-child`;
+    const protectedParent = `${sensitive}/pass/initial`;
+    const protectedChild = `${sensitive}/initial-child`;
+    const sibling = `${ordinary}/sibling`;
+    const frames = new Map([
+        [top, [intermediate, protectedParent, sibling]],
+        [intermediate, [readableChild, unreadableChild]],
+        [protectedParent, [protectedChild]],
+        [readableChild, []], [unreadableChild, []], [protectedChild, []], [sibling, []],
+    ]);
+    const page = await browser.newPage();
+    await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: 'dark'}]);
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+        const children = frames.get(request.url());
+        if (!children) {
+            return request.respond({status: 404});
+        }
+        const markup = children.map((url) => `<iframe src="${url}"></iframe>`).join('');
+        return request.respond({status: 200, contentType: 'text/html', body: `<!doctype html><style>p {color: red}</style><p>Fixture</p>${markup}`});
+    });
+    await page.goto(top);
+    function frame(url) {
+        const result = page.frames().find((doc) => doc.url() === url);
+        assert.ok(result, url);
+        return result;
+    }
+
+    function hasTheme() {
+        return document.documentElement.dataset.darkreaderMode === 'dynamic';
+    }
+
+    function hasNoTheme() {
+        return !document.documentElement.hasAttribute('data-darkreader-mode') && !document.querySelector('.darkreader');
+    }
+    await Promise.all([top, intermediate, readableChild, sibling].map((url) => frame(url).waitForFunction(hasTheme)));
+    const child = frame(readableChild);
+    await child.waitForFunction(() => getComputedStyle(document.querySelector('p')).color === 'rgb(255, 26, 26)');
+    for (const url of [unreadableChild, protectedParent, protectedChild]) {
+        assert.equal(await frame(url).evaluate(hasNoTheme), true, url);
+    }
+
+    const branch = [frame(intermediate), frame(readableChild), frame(unreadableChild)];
+    await branch[0].evaluate(() => history.pushState({}, '', '/pass/after-navigation'));
+    await Promise.all(branch.map((doc) => doc.waitForFunction(hasNoTheme)));
+    assert.equal(await child.$eval('p', (paragraph) => getComputedStyle(paragraph).color), 'rgb(255, 0, 0)');
+    assert.equal(await frame(sibling).evaluate(hasTheme), true);
+
+    // Deliver the same packaged files a late worker injection would deliver.
+    // Observe both final state and transient style insertions between bundles.
+    await child.evaluate(() => {
+        window.fixtureThemeInsertions = 0;
+        new MutationObserver((records) => {
+            for (const record of records) {
+                for (const node of record.addedNodes) {
+                    if (node.nodeType === Node.ELEMENT_NODE && node.matches('.darkreader')) {
+                        window.fixtureThemeInsertions++;
+                    }
+                }
+            }
+        }).observe(document, {subtree: true, childList: true});
+    });
+    const decisions = await worker.evaluate(async ({top, readableChild, unreadableChild, sibling}) => {
+        const [tab] = await chrome.tabs.query({url: top});
+        const results = await chrome.scripting.executeScript({
+            target: {tabId: tab.id, allFrames: true}, world: 'ISOLATED',
+            func: () => ({url: location.href, allowed: window.__darkreader__documentPolicy?.isAllowed() === true}),
+        });
+        const byURL = new Map(results.map((entry) => [entry.result.url, entry]));
+        await chrome.scripting.executeScript({
+            target: {tabId: tab.id, documentIds: [byURL.get(readableChild).documentId]},
+            world: 'ISOLATED', files: ['inject/fallback.js', 'inject/index.js'], injectImmediately: true,
+        });
+        return [readableChild, unreadableChild, sibling].map((url) => byURL.get(url).result.allowed);
+    }, {top, readableChild, unreadableChild, sibling});
+    assert.deepEqual(decisions, [false, false, true]);
+    assert.equal(await child.evaluate(hasNoTheme), true);
+    assert.equal(await child.evaluate(() => window.fixtureThemeInsertions), 0);
+    const inlineStyle = await child.evaluate(async () => {
+        const paragraph = document.createElement('p');
+        paragraph.style.color = 'red';
+        document.body.append(paragraph);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return {color: getComputedStyle(paragraph).color, overridden: paragraph.hasAttribute('data-darkreader-inline-color')};
+    });
+    assert.deepEqual(inlineStyle, {color: 'rgb(255, 0, 0)', overridden: false});
+    assert.equal(await frame(sibling).evaluate(hasTheme), true);
+});

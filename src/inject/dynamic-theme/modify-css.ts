@@ -7,12 +7,11 @@ import {clamp} from '../../utils/math';
 import {isCSSColorSchemePropSupported, isLayerRuleSupported} from '../../utils/platform';
 import {getMatches} from '../../utils/text';
 import {getAbsoluteURL} from '../../utils/url';
-import {readImageDetailsCache, writeImageDetailsCache} from '../cache';
 import {logWarn, logInfo} from '../utils/log';
 
 import {cssURLRegex, getCSSURLValue, getCSSBaseBath, getRuleMediaText} from './css-rules';
 import type {ImageDetails} from './image';
-import {canAnalyzeImage, getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, requestBlobURLCheck, isBlobURLCheckResultReady, tryConvertDataURLToBlobURL} from './image';
+import {canAnalyzeImage, getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, tryConvertDataURLToBlobURL} from './image';
 import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor, modifyGradientColor, modifyShadowColor, clearColorModificationCache} from './modify-colors';
 import {getSheetScope} from './style-scope';
 import type {CSSVariableModifier, VariablesStore} from './variables';
@@ -331,10 +330,6 @@ function getColorModifier(prop: string, value: string, rule: CSSStyleRule): stri
     return (theme) => modifyForegroundColor(rgb, theme);
 }
 
-const imageDetailsCache = new Map<string, ImageDetails>();
-const awaitingForImageLoading = new Map<string, Array<(imageDetails: ImageDetails | null) => void>>();
-let didTryLoadCache = false;
-
 function shouldIgnoreImage(selectorText: string, selectors: string[]) {
     if (!selectorText || selectors.length === 0) {
         return false;
@@ -371,16 +366,42 @@ interface BgImageMatches {
     hasComma?: boolean;
 }
 
-const imageSelectorQueue = new Map<string, Array<() => void>>();
+const MAX_PENDING_IMAGE_SELECTORS = 128;
+const imageSelectorQueue = new Map<string, Set<(matched: boolean) => void>>();
+let pendingImageSelectors = 0;
 const imageSelectorNodeQueue = new Set<Element>();
 let imageSelectorQueueFrameId: number | null = null;
 let classObserver: MutationObserver | null = null;
 
+function waitForImageSelector(selector: string): Promise<boolean> {
+    if (pendingImageSelectors >= MAX_PENDING_IMAGE_SELECTORS) {
+        return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+        let callbacks = imageSelectorQueue.get(selector);
+        if (!callbacks) {
+            callbacks = new Set();
+            imageSelectorQueue.set(selector, callbacks);
+        }
+        pendingImageSelectors++;
+        const finish = (matched: boolean) => {
+            clearTimeout(timer);
+            callbacks.delete(finish);
+            pendingImageSelectors--;
+            if (callbacks.size === 0) {
+                imageSelectorQueue.delete(selector);
+            }
+            resolve(matched);
+        };
+        const timer = setTimeout(() => finish(false), 30000);
+        callbacks.add(finish);
+    });
+}
+
 export function checkImageSelectors(node: Element | Document | ShadowRoot): void {
     for (const [selector, callbacks] of imageSelectorQueue) {
         if (node.querySelector(selector) || (node instanceof Element && node.matches(selector))) {
-            imageSelectorQueue.delete(selector);
-            callbacks.forEach((cb) => cb());
+            callbacks.forEach((cb) => cb(true));
         }
     }
     if (imageSelectorQueue.size === 0) {
@@ -391,7 +412,12 @@ export function checkImageSelectors(node: Element | Document | ShadowRoot): void
     if (!classObserver) {
         classObserver = new MutationObserver((mutations) => {
             mutations.forEach((mutation) => {
-                imageSelectorNodeQueue.add(mutation.target as Element);
+                if (imageSelectorNodeQueue.size >= MAX_PENDING_IMAGE_SELECTORS) {
+                    imageSelectorNodeQueue.clear();
+                    imageSelectorNodeQueue.add(document.documentElement);
+                } else if (!imageSelectorNodeQueue.has(document.documentElement)) {
+                    imageSelectorNodeQueue.add(mutation.target as Element);
+                }
                 if (!imageSelectorQueueFrameId) {
                     imageSelectorQueueFrameId = requestAnimationFrame(() => {
                         imageSelectorNodeQueue.forEach((element) => {
@@ -477,11 +503,6 @@ export function getBgImageModifier(
         };
 
         const getURLModifier = (urlValue: string) => {
-            if (!didTryLoadCache) {
-                didTryLoadCache = true;
-                readImageDetailsCache(imageDetailsCache);
-            }
-
             let url = getCSSURLValue(urlValue);
             const isURLEmpty = url.length === 0;
             const {parentStyleSheet} = rule;
@@ -509,68 +530,35 @@ export function getBgImageModifier(
                     if (selector.includes('::after')) {
                         selector = selector.replaceAll('::after', '');
                     }
-                    if (!scope.querySelector(selector)) {
-                        await new Promise<void>((resolve) => {
-                            if (imageSelectorQueue.has(selector)) {
-                                imageSelectorQueue.get(selector)!.push(resolve);
-                            } else {
-                                imageSelectorQueue.set(selector, [resolve]);
-                            }
-                        });
+                    if (!scope.querySelector(selector) && !await waitForImageSelector(selector)) {
+                        return isCancelled() ? null : `url("${url}")`;
                     }
                 }
-
-                let imageDetails: ImageDetails | null = null;
-                if (imageDetailsCache.has(url)) {
-                    imageDetails = imageDetailsCache.get(url)!;
-                } else {
-                    try {
-                        if (!isBlobURLCheckResultReady()) {
-                            await requestBlobURLCheck();
-                        }
-                        if (awaitingForImageLoading.has(url)) {
-                            const awaiters = awaitingForImageLoading.get(url)!;
-                            imageDetails = await new Promise<ImageDetails | null>((resolve) => awaiters.push(resolve));
-                            if (!imageDetails) {
-                                return null;
-                            }
-                        } else {
-                            awaitingForImageLoading.set(url, []);
-                            imageDetails = await getImageDetails(url);
-                            imageDetailsCache.set(url, imageDetails);
-                            if (!url.startsWith('data:')) {
-                                const parsedURL = new URL(url);
-                                if (parsedURL.origin === location.origin) {
-                                    writeImageDetailsCache(url, imageDetails);
-                                }
-                            }
-                            awaitingForImageLoading.get(url)!.forEach((resolve) => resolve(imageDetails));
-                            awaitingForImageLoading.delete(url);
-                        }
-                        if (isCancelled()) {
-                            return null;
-                        }
-                    } catch (err) {
-                        logWarn(err);
-                        if (awaitingForImageLoading.has(url)) {
-                            awaitingForImageLoading.get(url)!.forEach((resolve) => resolve(null));
-                            awaitingForImageLoading.delete(url);
-                        }
-                    }
+                if (isCancelled()) {
+                    return null;
                 }
-                if (imageDetails) {
+                try {
+                    const imageDetails = await getImageDetails(url);
+                    if (isCancelled()) {
+                        return null;
+                    }
                     const bgImageValue = getBgImageValue(imageDetails, theme);
                     if (bgImageValue) {
                         return bgImageValue;
                     }
-                }
-                if (url.startsWith('data:')) {
-                    const blobURL = await tryConvertDataURLToBlobURL(url);
-                    if (blobURL) {
-                        return `url("${blobURL}")`;
+                    if (url.startsWith('data:')) {
+                        const blobURL = tryConvertDataURLToBlobURL(imageDetails);
+                        if (blobURL) {
+                            return `url("${blobURL}")`;
+                        }
+                    }
+                } catch (err) {
+                    logWarn(err);
+                    if (isCancelled()) {
+                        return null;
                     }
                 }
-                return `url("${url}")`;;
+                return `url("${url}")`;
             };
         };
 
@@ -591,7 +579,7 @@ export function getBgImageModifier(
                 result = 'none';
             } else if (isDark && isTransparent && theme.mode === 1 && width > 2) {
                 logInfo(`Inverting dark image ${logSrc}`);
-                if (canAnalyzeImage(imageDetails.src)) {
+                if (imageDetails.dataURL && canAnalyzeImage(imageDetails.src)) {
                     const inverted = getFilteredImageURL(imageDetails, {...theme, sepia: clamp(theme.sepia + 10, 0, 100)});
                     result = `url("${inverted}")`;
                 } else if (isSafeToInvert()) {
@@ -603,7 +591,7 @@ export function getBgImageModifier(
                     const darkColor = modifyBackgroundColor(solidColor, theme, false);
                     const solid = getSolidColorImageURL(imageDetails, darkColor);
                     result = `url("${solid}")`;
-                } else if (canAnalyzeImage(imageDetails.src)) {
+                } else if (imageDetails.dataURL && canAnalyzeImage(imageDetails.src)) {
                     logInfo(`Inverting light image ${logSrc}`);
                     const inverted = getFilteredImageURL(imageDetails, theme);
                     result = `url("${inverted}")`;
@@ -612,7 +600,7 @@ export function getBgImageModifier(
                 }
             } else if (theme.mode === 0 && isLight && imageDetails.dataURL) {
                 logInfo(`Applying filter to image ${logSrc}`);
-                if (canAnalyzeImage(imageDetails.src)) {
+                if (imageDetails.dataURL && canAnalyzeImage(imageDetails.src)) {
                     const filtered = getFilteredImageURL(imageDetails, {...theme, brightness: clamp(theme.brightness - 10, 5, 200), sepia: clamp(theme.sepia + 10, 0, 100)});
                     result = `url("${filtered}")`;
                 } else {
@@ -772,10 +760,13 @@ function getVariableDependantModifier(
 
 export function cleanModificationCache(): void {
     clearColorModificationCache();
-    imageDetailsCache.clear();
     cleanImageProcessingCache();
-    awaitingForImageLoading.clear();
-    imageSelectorQueue.clear();
+    imageSelectorQueue.forEach((callbacks) => callbacks.forEach((cb) => cb(false)));
+    imageSelectorNodeQueue.clear();
+    if (imageSelectorQueueFrameId != null) {
+        cancelAnimationFrame(imageSelectorQueueFrameId);
+        imageSelectorQueueFrameId = null;
+    }
     classObserver?.disconnect();
     classObserver = null;
 }

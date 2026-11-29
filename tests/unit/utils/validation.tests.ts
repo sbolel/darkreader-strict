@@ -8,7 +8,7 @@ test('Settings Validation', () => {
     const defaultTheme = JSON.parse(JSON.stringify(DEFAULT_THEME));
     let themeValidation = validateTheme(defaultTheme);
     expect(themeValidation.errors).toEqual([]);
-    expect(defaultTheme).toEqual(DEFAULT_THEME);
+    expect(themeValidation.theme).toEqual(DEFAULT_THEME);
 
     const partTheme = {
         brightness: 125,
@@ -16,7 +16,7 @@ test('Settings Validation', () => {
     };
     themeValidation = validateTheme(partTheme as any);
     expect(themeValidation.errors.length).toBe(1);
-    expect(partTheme).toEqual({
+    expect(themeValidation.theme).toEqual({
         brightness: 125,
         contrast: DEFAULT_THEME.contrast,
     });
@@ -45,12 +45,12 @@ test('Settings Validation', () => {
     };
     themeValidation = validateTheme(wonkyTheme as any);
     expect(themeValidation.errors.length).toBeGreaterThan(0);
-    expect(wonkyTheme as any).toEqual(DEFAULT_THEME);
+    expect(themeValidation.theme).toEqual(DEFAULT_THEME);
 
     const defaultSet = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
     let validation = validateSettings(defaultSet);
     expect(validation.errors).toEqual([]);
-    expect(defaultSet).toEqual(DEFAULT_SETTINGS);
+    expect(validation.settings).toEqual(DEFAULT_SETTINGS);
 
     const wonkySet = {
         schemeVersion: 'x',
@@ -125,7 +125,7 @@ test('Settings Validation', () => {
     };
     validation = validateSettings(wonkySet as any);
     expect(validation.errors.length).toBeGreaterThan(0);
-    expect(wonkySet as any).toEqual({
+    expect(validation.settings).toEqual({
         ...DEFAULT_SETTINGS,
         disabledFor: ['a.com', 'b.com'],
         presets: [{id: 'p5', name: 'P5', urls: ['a.com'], theme: {brightness: 100}}],
@@ -141,7 +141,7 @@ test('Settings Validation', () => {
     };
     validation = validateSettings(nullishSet);
     expect(validation.errors.length).toBe(5);
-    expect(nullishSet).toEqual({
+    expect(validation.settings).toEqual({
         theme: DEFAULT_THEME,
         presets: DEFAULT_SETTINGS.presets,
         customThemes: DEFAULT_SETTINGS.customThemes,
@@ -210,5 +210,6 @@ test('Settings Validation', () => {
     const validSetCopy = JSON.parse(JSON.stringify(validSet));
     validation = validateSettings(validSet);
     expect(validation.errors).toEqual([]);
+    expect(validation.settings).toEqual(validSetCopy);
     expect(validSet).toEqual(validSetCopy);
 });

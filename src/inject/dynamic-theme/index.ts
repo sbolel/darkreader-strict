@@ -9,6 +9,7 @@ import {throttle} from '../../utils/throttle';
 import {generateUID} from '../../utils/uid';
 import {parsedURLCache} from '../../utils/url';
 import {setDocumentVisibilityListener, documentIsVisible, removeDocumentVisibilityListener} from '../../utils/visibility';
+import {isDocumentAllowed} from '../document-policy';
 import {removeNode, watchForNodePosition, iterateShadowHosts, isDOMReady, removeDOMReadyListener, cleanReadyStateCompleteListeners, addDOMReadyListener, setIsDOMReady} from '../utils/dom';
 import {logInfo, logWarn} from '../utils/log';
 
@@ -695,6 +696,7 @@ function disableConflictingPlugins() {
             attributes: true,
             attributeFilter: ['class', 'data-wp-dark-mode-active'],
         });
+        cleaners.push(() => observer.disconnect());
     }
 }
 
@@ -866,6 +868,9 @@ export function createOrUpdateDynamicThemeInternal(themeConfig: Theme, dynamicTh
 
     const ready = () => {
         const success = () => {
+            if (__CHROMIUM_MV3__ && !isDocumentAllowed()) {
+                return;
+            }
             disableConflictingPlugins();
             document.documentElement.setAttribute('data-darkreader-mode', 'dynamic');
             document.documentElement.setAttribute('data-darkreader-scheme', theme!.mode ? 'dark' : 'dimmed');

@@ -2,7 +2,7 @@ import type {Theme} from '../../definitions';
 import {forEach} from '../../utils/array';
 import {removeCSSComments} from '../../utils/css-text/css-text';
 import {loadAsText} from '../../utils/network';
-import {isShadowDomSupported, isSafari, isFirefox} from '../../utils/platform';
+import {isShadowDomSupported, isSafari, isFirefox, isExtension} from '../../utils/platform';
 import {getMatchesWithOffsets} from '../../utils/text';
 import {getAbsoluteURL, isRelativeHrefOnAbsolutePath} from '../../utils/url';
 import {readCSSFetchCache, writeCSSFetchCache} from '../cache';
@@ -17,7 +17,6 @@ import {createSheetWatcher} from './watch/sheet-changes';
 
 import {prepareExtendedOverrideSheet, removeExtendedOverrideSheet} from '@plus/dynamic/inject';
 
-declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
 
 declare global {
@@ -154,7 +153,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     const sheetModifier = createStyleSheetModifier();
 
     const observer = new MutationObserver((mutations) => {
-        if (!__CHROMIUM_MV3__ && mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
+        if (!isExtension && mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
             // Sometimes when <style> element text is too long, it
             // may still be loading and contain @import later.
             const cssText = (element.textContent ?? '').trim();
@@ -203,8 +202,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     }
 
     function getRulesSync(): CSSRuleList | null {
-        if (__CHROMIUM_MV3__) {
-            // Chrome enforces origin access for the sheet and each imported sheet in the CSSOM.
+        if (isExtension) {
+            // The browser checks origin access for each sheet, including its imports.
             return safeGetSheetRules();
         }
         if (corsCopies.has(element)) {
@@ -300,7 +299,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
                 }
             }
 
-            if (__CHROMIUM_MV3__ || (cssRules && !hasImports(cssRules, false))) {
+            if (cssRules && !hasImports(cssRules, false)) {
                 return cssRules;
             }
 
@@ -314,7 +313,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
             if (cancelAsyncOperations) {
                 return null;
             }
-        } else if (!__CHROMIUM_MV3__ && containsCSSImport()) {
+        } else if (containsCSSImport()) {
             cssText = element.textContent!.trim();
             cssBasePath = getCSSBaseBath(location.href);
         } else {
@@ -353,6 +352,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function details(options: detailsArgument) {
         const rules = getRulesSync();
+        if (isExtension) {
+            // A later load event retries sheets that are still loading.
+            return rules ? {rules} : null;
+        }
         if (!rules) {
             // secondRound is only true after it's
             // has gone trough `details()` & `getRulesAsync` already
@@ -503,7 +506,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function pause() {
         observer.disconnect();
-        if (__CHROMIUM_MV3__) {
+        if (isExtension) {
             element.removeEventListener('load', onSheetLoad);
         }
         cancelAsyncOperations = true;
@@ -528,7 +531,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function watch() {
         observer.observe(element, observerOptions);
-        if (__CHROMIUM_MV3__) {
+        if (isExtension) {
             element.addEventListener('load', onSheetLoad);
         }
         if (element instanceof HTMLStyleElement) {

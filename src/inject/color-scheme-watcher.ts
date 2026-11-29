@@ -1,8 +1,8 @@
-import {isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import type {MessageBGtoCS, MessageCStoBG} from '../definitions';
 import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector} from '../utils/media-query';
 import {MessageTypeCStoBG} from '../utils/message';
 import {setDocumentVisibilityListener, documentIsVisible, removeDocumentVisibilityListener} from '../utils/visibility';
+import {isDocumentAllowed} from './document-policy';
 
 function cleanup() {
     stopColorSchemeChangeDetector();
@@ -41,14 +41,16 @@ function sendMessage(message: MessageCStoBG): void {
 }
 
 function notifyOfColorScheme(isDark: boolean): void {
-    if (isRestrictedSensitiveUrl(location.href)) {
-        cleanup();
+    if (!isDocumentAllowed()) {
         return;
     }
     sendMessage({type: MessageTypeCStoBG.COLOR_SCHEME_CHANGE, data: {isDark}});
 }
 
 function updateEventListeners(): void {
+    if (!isDocumentAllowed()) {
+        return;
+    }
     notifyOfColorScheme(isSystemDarkModeEnabled());
     if (documentIsVisible()) {
         runColorSchemeChangeDetector(notifyOfColorScheme);
@@ -57,5 +59,6 @@ function updateEventListeners(): void {
     }
 }
 
+window.__darkreader__documentPolicy!.onRevoke(cleanup);
 setDocumentVisibilityListener(updateEventListeners);
 updateEventListeners();

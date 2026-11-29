@@ -11,6 +11,7 @@ import {isSystemDarkModeEnabled, runColorSchemeChangeDetector} from '../utils/me
 import {MessageTypeBGtoCS} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 import {PromiseBarrier} from '../utils/promise-barrier';
+import {isRestrictedForTheming, isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import {StateManager} from '../utils/state-manager';
 import {getActiveTab} from '../utils/tabs';
 import {isInTimeIntervalLocal, nextTimeInterval, isNightAtLocation, nextTimeChangeAtLocation, getDuration} from '../utils/time';
@@ -21,12 +22,12 @@ import DevTools from './devtools';
 import IconManager from './icon-manager';
 import type {ExtensionAdapter} from './messenger';
 import Messenger from './messenger';
-import {isRestrictedSensitiveUrl} from './security/url-policy';
+import {isProtectedTabURL} from './security/url-policy';
 import Newsmaker from './newsmaker';
 import TabManager from './tab-manager';
 import UIHighlights from './ui-highlights';
 import UserStorage from './user-storage';
-import {getCommands, canInjectScript, writeLocalStorage, removeLocalStorage} from './utils/extension-api';
+import {getCommands, writeLocalStorage, removeLocalStorage} from './utils/extension-api';
 import {logInfo, logWarn} from './utils/log';
 import {setWindowTheme, resetWindowTheme} from './window-theme';
 
@@ -236,7 +237,13 @@ export class Extension {
     }
 
     static async start(): Promise<void> {
+        // Register the listeners synchronously, but finish the Chrome storage boundary before loading settings or releasing waiting clients.
+        const storageAccess = __CHROMIUM_MV3__ ? Promise.all([
+            chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}),
+            chrome.storage.sync.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}),
+        ]) : null;
         Extension.init();
+        await storageAccess;
         await TabManager.cleanState();
         await DevTools.init(Extension.onSettingsChanged);
         await Promise.all([
@@ -536,8 +543,8 @@ export class Extension {
             const promise = UserStorage.saveSyncSetting(UserStorage.settings.syncSettings);
             promises.push(promise);
         }
-        if (Extension.isExtensionSwitchedOn() && $settings.changeBrowserTheme != null && prev.changeBrowserTheme !== $settings.changeBrowserTheme) {
-            if ($settings.changeBrowserTheme) {
+        if (Extension.isExtensionSwitchedOn() && prev.changeBrowserTheme !== UserStorage.settings.changeBrowserTheme) {
+            if (UserStorage.settings.changeBrowserTheme) {
                 setWindowTheme(UserStorage.settings.theme);
             } else {
                 resetWindowTheme();
@@ -574,7 +581,7 @@ export class Extension {
     private static async toggleActiveTab() {
         const settings = UserStorage.settings;
         const tab = await Extension.getActiveTabInfo();
-        if (!tab || isRestrictedSensitiveUrl(tab.url)) {
+        if (!tab || isRestrictedForTheming(tab.url)) {
             return;
         }
         const {url} = tab;
@@ -679,7 +686,7 @@ export class Extension {
 
     private static getTabInfo(tabURL: string): Pick<TabInfo, 'isInDarkList' | 'isProtected'> {
         const isInDarkList = ConfigManager.isURLInDarkList(tabURL);
-        const isProtected = isRestrictedSensitiveUrl(tabURL) || !canInjectScript(tabURL);
+        const isProtected = isProtectedTabURL(tabURL);
         return {
             isInDarkList,
             isProtected,

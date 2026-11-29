@@ -11,6 +11,7 @@ import typescript from 'typescript';
 import {getDestDir, absolutePath} from './paths.js';
 import {PLATFORM} from './platform.js';
 import * as reload from './reload.js';
+import {getStrictSiteFixes, isSiteFixesFile} from './strict-site-fixes.js';
 const {PORT} = reload;
 import {createTask} from './task.js';
 
@@ -110,7 +111,8 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
                 name: 'bundled-site-config',
                 transform(source, id) {
                     if (id.startsWith(absolutePath('src/config/')) && /\.(config|drconf)$/.test(id)) {
-                        return {code: `export default ${JSON.stringify(source)};`, map: null};
+                        const text = platform === PLATFORM.CHROMIUM_MV3 && isSiteFixesFile(id) ? getStrictSiteFixes(source) : source;
+                        return {code: `export default ${JSON.stringify(text)};`, map: null};
                     }
                 },
             },
@@ -170,10 +172,15 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
     });
     rollupCache[cacheId] = bundle.cache;
     entry.watchFiles = bundle.watchFiles;
+    // Check inside each IIFE, before any imported module can install a listener
+    // or touch the document after a delayed programmatic injection.
+    const guardDocument = (platform === PLATFORM.CHROMIUM_MV3 || platform === PLATFORM.CHROMIUM_MV3_PLUS) &&
+        ['inject/fallback.js', 'inject/index.js', 'inject/color-scheme-watcher.js'].includes(dest);
     await bundle.write({
         file: `${outDir}/${dest}`,
         strict: true,
         format: 'iife',
+        intro: guardDocument ? 'if (!window.__darkreader__documentPolicy?.isAllowed()) { return; }' : undefined,
         sourcemap: debug ? 'inline' : false,
     });
 }

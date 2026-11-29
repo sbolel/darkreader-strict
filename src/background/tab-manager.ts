@@ -1,5 +1,6 @@
 import {canInjectScript} from '../background/utils/extension-api';
 import type {MessageBGtoCS, MessageCStoBG, MessageUItoBG} from '../definitions';
+import {isDocumentAllowed} from '../inject/document-policy';
 import {MessageTypeCStoBG, MessageTypeBGtoCS, MessageTypeUItoBG} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 import {StateManager} from '../utils/state-manager';
@@ -80,15 +81,20 @@ export default class TabManager {
 
             if (__CHROMIUM_MV3__ && message.type === MessageTypeCStoBG.REQUEST_INJECTION) {
                 if (isAllowedContentSender(sender) && sender.documentId) {
+                    const target = {tabId: sender.tab!.id!, documentIds: [sender.documentId]};
                     const files = ['inject/fallback.js', 'inject/index.js'];
                     if (sender.frameId === 0) {
                         files.push('inject/color-scheme-watcher.js');
                     }
-                    chrome.scripting.executeScript({
-                        target: {tabId: sender.tab!.id!, documentIds: [sender.documentId]},
+                    TabManager.waitUntilReady().then(() => chrome.scripting.executeScript({
+                        target,
                         world: 'ISOLATED',
                         injectImmediately: true,
-                        files,
+                        func: isDocumentAllowed,
+                    })).then(([decision]) => {
+                        if (decision?.result === true) {
+                            return chrome.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, files});
+                        }
                     }).catch((err) => logWarn('Document injection failed', err));
                 }
                 return false;

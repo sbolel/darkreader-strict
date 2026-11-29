@@ -9,6 +9,10 @@ import {ASSERT} from './utils/log';
 declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
 
+function isDevFixType(value: unknown): value is DevFixType {
+    return value === 'detector' || value === 'dynamic' || value === 'filter' || value === 'static';
+}
+
 export interface ExtensionAdapter {
     collect: () => Promise<ExtensionData>;
     collectDevToolsData: () => Promise<DevToolsData>;
@@ -42,18 +46,21 @@ export default class Messenger {
         }
     }
 
+    private static isUISender(sender?: chrome.runtime.MessageSender): boolean {
+        return Boolean(sender && sender.id === chrome.runtime.id && [
+            '/ui/popup/index.html',
+            '/ui/devtools/index.html',
+            '/ui/options/index.html',
+            '/ui/stylesheet-editor/index.html',
+        ].some((path) => sender.url === chrome.runtime.getURL(path)));
+    }
+
     private static messageListener(message: MessageUItoBG | MessageCStoBG, sender: chrome.runtime.MessageSender, sendResponse: (response: {data?: ExtensionData | DevToolsData | TabInfo; error?: string} | 'unsupportedSender') => void) {
         if (isFirefox && makeFirefoxHappy(message, sender, sendResponse)) {
             return;
         }
-        const allowedSenderURL = [
-            chrome.runtime.getURL('/ui/popup/index.html'),
-            chrome.runtime.getURL('/ui/devtools/index.html'),
-            chrome.runtime.getURL('/ui/options/index.html'),
-            chrome.runtime.getURL('/ui/stylesheet-editor/index.html'),
-        ];
         if (
-            allowedSenderURL.includes(sender.url!) || (
+            Messenger.isUISender(sender) || (
                 !__CHROMIUM_MV3__ && message.type === MessageTypeUItoBG.CHANGE_SETTINGS && (
                     sender.url?.startsWith(`${HOMEPAGE_URL}/activate/`) ||
                     (__PLUS__ && sender.url?.startsWith(`${HOMEPAGE_URL}/plus/activate/`))
@@ -73,37 +80,59 @@ export default class Messenger {
     private static firefoxPortListener(port: chrome.runtime.Port) {
         ASSERT('Messenger.firefoxPortListener() is used only on Firefox', isFirefox);
 
-        if (!isFirefox) {
+        if (!isFirefox || !Messenger.isUISender(port.sender)) {
+            port.disconnect();
             return;
         }
 
-        let promise: Promise<ExtensionData | DevToolsData | TabInfo | null>;
+        let connected = true;
+        port.onDisconnect.addListener(() => connected = false);
+        const respond = async (operation: () => Promise<ExtensionData | DevToolsData> | null) => {
+            try {
+                await Messenger.adapter.waitUntilReady();
+                if (connected) {
+                    const data = await operation();
+                    if (connected) {
+                        port.postMessage({data});
+                    }
+                }
+            } catch (error) {
+                if (connected) {
+                    port.postMessage({error: error instanceof Error ? error.message : 'Could not complete the request'});
+                }
+            }
+        };
         switch (port.name) {
             case MessageTypeUItoBG.GET_DATA:
-                promise = Messenger.adapter.collect();
+                respond(() => Messenger.adapter.collect());
                 break;
             case MessageTypeUItoBG.GET_DEVTOOLS_DATA:
-                promise = Messenger.adapter.collectDevToolsData();
+                respond(() => Messenger.adapter.collectDevToolsData());
                 break;
-            // These types require data, so we need to add a listener to the port.
-            case MessageTypeUItoBG.APPLY_DEV_FIXES:
-                promise = new Promise((resolve, reject) => {
-                    port.onMessage.addListener((message: MessageUItoBG | MessageCStoBG) => {
-                        const {data} = message;
-                        const error = Messenger.adapter.applyDevFixes(data.type, data.text);
+            case MessageTypeUItoBG.APPLY_DEV_FIXES: {
+                const apply = (message: {data?: {type?: DevFixType; text?: string}} | null) => {
+                    port.onMessage.removeListener(apply);
+                    const data = message?.data;
+                    if (!message || Object.keys(message).length !== 1 || !data || Object.keys(data).length !== 2 ||
+                        !isDevFixType(data.type) || typeof data.text !== 'string') {
+                        port.disconnect();
+                        return;
+                    }
+                    const {type, text} = data;
+                    respond(() => {
+                        const error = Messenger.adapter.applyDevFixes(type, text);
                         if (error) {
-                            reject(error);
-                        } else {
-                            resolve(null);
+                            throw error;
                         }
+                        return null;
                     });
-                });
+                };
+                port.onMessage.addListener(apply);
                 break;
+            }
             default:
-                return;
+                port.disconnect();
         }
-        promise.then((data) => port.postMessage({data}))
-            .catch((error) => port.postMessage({error}));
     }
 
     private static onUIMessage({type, data}: MessageUItoBG, sendResponse: (response: {data?: ExtensionData | DevToolsData | TabInfo; error?: string}) => void) {

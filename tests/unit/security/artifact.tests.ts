@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import ts from 'typescript';
 
+import {prepareCSPMV3} from '../../../src/utils/csp';
 import {rootDir, rootPath} from '../../support/test-utils';
 
 const releaseDir = 'build/release/chrome-mv3';
@@ -47,8 +48,8 @@ test('manifest confines scripts to the isolated world on permitted sites', () =>
     expect(existsSync(rootPath(releaseDir, 'inject/proxy.js'))).toBe(false);
 });
 
-test('the release CSP denies connections from extension pages and the service worker', () => {
-    expect(manifest.content_security_policy?.extension_pages).toBe("script-src 'self'; object-src 'none'; connect-src 'none';");
+test('the release CSP permits only the UI resources the extension needs', () => {
+    expect(manifest.content_security_policy).toEqual(prepareCSPMV3());
 });
 
 test('the release worker contains no network transport or DNS lookup', () => {
@@ -68,6 +69,19 @@ test('the release worker contains no network transport or DNS lookup', () => {
     expect(references).toEqual([]);
     expect(worker).not.toMatch(/setUninstallURL|fontSettings|world:\s*["']MAIN["']/);
     expect(worker).not.toMatch(/darkreader\.org\/blog\/posts\.json|raw\.githubusercontent\.com\/darkreader\/darkreader\/main\/src\/config/);
+});
+
+test('the worker embeds the same site fixes as the two packaged CSS configurations', () => {
+    const configs = new Set(['dynamic-theme-fixes', 'inversion-fixes'].map((name) => readArtifact(`config/${name}.config`)));
+    const file = ts.createSourceFile('worker.js', readArtifact(manifest.background!.service_worker!), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    function visit(node: ts.Node) {
+        if (ts.isStringLiteralLike(node)) {
+            configs.delete(node.text);
+        }
+        ts.forEachChild(node, visit);
+    }
+    visit(file);
+    expect(configs.size).toBe(0);
 });
 
 test('the release content script omits the stylesheet fetch bridge and its cache', () => {

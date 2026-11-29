@@ -1,4 +1,3 @@
-import {isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import type {DebugMessageBGtoCS, MessageBGtoCS, MessageCStoBG, MessageCStoUI, MessageUItoCS} from '../definitions';
 import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, MessageTypeBGtoCS, MessageTypeCStoBG, MessageTypeCStoUI, MessageTypeUItoCS} from '../utils/message';
@@ -8,6 +7,7 @@ import {activateTheme} from '@plus/utils/theme';
 
 import {writeEnabledForHost} from './cache';
 import {runDarkThemeDetector, stopDarkThemeDetector} from './detector';
+import {isDocumentAllowed} from './document-policy';
 import {createOrUpdateDynamicTheme, removeDynamicTheme, cleanDynamicThemeCache} from './dynamic-theme';
 import {collectCSS} from './dynamic-theme/css-collection';
 import {createOrUpdateStyle, removeStyle} from './style';
@@ -48,21 +48,27 @@ function cleanup() {
     stopColorSchemeChangeDetector();
 }
 
+function unloadDocument() {
+    cleanup();
+    removeStyle();
+    removeSVGFilter();
+    if (document.documentElement) {
+        removeDynamicTheme();
+    }
+}
+
 function sendMessageForTesting(uuid: string) {
     document.dispatchEvent(new CustomEvent('test-message', {detail: uuid}));
 }
 
 function sendMessage(message: MessageCStoBG | MessageCStoUI): true | undefined {
-    if (unloaded) {
+    if (unloaded || (__CHROMIUM_MV3__ && !isDocumentAllowed())) {
         return;
     }
     const responseHandler = (response: MessageBGtoCS | 'unsupportedSender' | undefined) => {
         // Vivaldi bug workaround. See TabManager for details.
         if (response === 'unsupportedSender' || response?.type === MessageTypeBGtoCS.UNSUPPORTED_SENDER) {
-            removeStyle();
-            removeSVGFilter();
-            removeDynamicTheme();
-            cleanup();
+            unloadDocument();
         }
     };
 
@@ -94,7 +100,7 @@ function sendMessage(message: MessageCStoBG | MessageCStoUI): true | undefined {
 }
 
 function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) {
-    if (unloaded) {
+    if (unloaded || (__CHROMIUM_MV3__ && !isDocumentAllowed())) {
         return;
     }
     if (__DEBUG__ && message.type === DebugMessageTypeBGtoCS.RELOAD) {
@@ -171,8 +177,8 @@ function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) 
             collectCSS().then((collectedCSS) => sendMessage({type: MessageTypeCStoUI.EXPORT_CSS_RESPONSE, data: collectedCSS}));
             break;
         case MessageTypeBGtoCS.UNSUPPORTED_SENDER:
-            cleanup();
-            // fallthrough
+            unloadDocument();
+            break;
         case MessageTypeBGtoCS.CLEAN_UP:
             removeStyle();
             removeSVGFilter();
@@ -235,11 +241,7 @@ if (!isPictureInPicture) {
 }
 
 if (__CHROMIUM_MV3__) {
-    window.navigation?.addEventListener('currententrychange', () => {
-        if (!unloaded && isRestrictedSensitiveUrl(location.href)) {
-            onMessage({type: MessageTypeBGtoCS.UNSUPPORTED_SENDER, scriptId});
-        }
-    });
+    window.__darkreader__documentPolicy!.onRevoke(unloadDocument);
 }
 chrome.runtime.onMessage.addListener(onMessage);
 sendConnectionOrResumeMessage(MessageTypeCStoBG.DOCUMENT_CONNECT);

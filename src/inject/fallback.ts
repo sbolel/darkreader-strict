@@ -1,6 +1,7 @@
 import {wasEnabledForHost} from './cache';
 
 declare const __FIREFOX_MV2__: boolean;
+declare const __CHROMIUM_MV3__: boolean;
 
 if (
     document.documentElement instanceof HTMLHtmlElement &&
@@ -32,20 +33,27 @@ if (
     fallback.media = 'screen';
     fallback.textContent = css;
 
+    let observer: MutationObserver | null = null;
     if (document.head) {
         document.head.append(fallback);
     } else {
         const root = document.documentElement;
         root.append(fallback);
-        const observer = new MutationObserver(() => {
+        observer = new MutationObserver(() => {
             if (document.head) {
-                observer.disconnect();
+                observer!.disconnect();
                 if (fallback.isConnected) {
                     document.head.append(fallback);
                 }
             }
         });
         observer.observe(root, {childList: true});
+    }
+    if (__CHROMIUM_MV3__) {
+        window.__darkreader__documentPolicy!.onRevoke(() => {
+            observer?.disconnect();
+            fallback.remove();
+        });
     }
 }
 

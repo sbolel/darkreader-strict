@@ -1,7 +1,10 @@
 import {createNodeAsap, removeNode} from './utils/dom';
 
+let cancelPending: (() => void) | undefined;
+
 export function createOrUpdateStyle(css: string, type: string): void {
-    createNodeAsap({
+    cancelPending?.();
+    cancelPending = createNodeAsap({
         selectNode: () => document.getElementById('dark-reader-style')!,
         createNode: (target) => {
             document.documentElement.setAttribute('data-darkreader-mode', type);
@@ -28,6 +31,8 @@ export function createOrUpdateStyle(css: string, type: string): void {
 }
 
 export function removeStyle(): void {
+    cancelPending?.();
+    cancelPending = undefined;
     removeNode(document.getElementById('dark-reader-style'));
-    document.documentElement.removeAttribute('data-darkreader-mode');
+    document.documentElement?.removeAttribute('data-darkreader-mode');
 }
