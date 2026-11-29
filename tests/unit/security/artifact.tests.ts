@@ -89,6 +89,11 @@ test('the release content script omits the stylesheet fetch bridge and its cache
     expect(script).not.toMatch(/MessageTypeCStoBG\.FETCH\b|MessageTypeBGtoCS\.FETCH_RESPONSE\b|__darkreader__cssFetch_/);
 });
 
+test('the Strict renderer omits whole-DOM SVG logo serialization and inversion', () => {
+    const script = readArtifact('inject/index.js');
+    expect(script).not.toMatch(/\bouterHTML\b|data-darkreader-inline-invert/);
+});
+
 test('content and UI bundles omit page-world bridges and OS font queries', () => {
     const script = readArtifact('inject/index.js');
     expect(script).not.toMatch(/__darkreader__(?:inlineScriptsAllowed|updateSheet|stylesheetProxy__arg|blobURLCheckResponse|isDefined|shadowDomAttaching|adoptedStyleSheetsChange)|__darkreader_activate__|window\.postMessage\(/);

@@ -3,6 +3,55 @@ import test from 'node:test';
 
 import {loadChromeMV3Release} from './chrome-mv3-release.js';
 
+test('Chrome MV3 styles inline SVG logo colors without serializing the logo', async (t) => {
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', (request) => request.respond({status: 200, contentType: 'text/html', body: '<!doctype html><body></body>'}));
+    await page.goto('https://logo.example.org/');
+    await page.waitForFunction(() => document.documentElement.dataset.darkreaderMode === 'dynamic');
+
+    const worker = await workerTarget.worker();
+    await worker.evaluate(async (url) => {
+        const [tab] = await chrome.tabs.query({url});
+        await chrome.scripting.executeScript({
+            target: {tabId: tab.id}, world: 'ISOLATED',
+            func: () => {
+                const ns = 'http://www.w3.org/2000/svg';
+                const logo = document.createElementNS(ns, 'svg');
+                logo.id = 'fixture-logo';
+                logo.setAttribute('class', 'brand-logo');
+                logo.setAttribute('width', '16');
+                logo.setAttribute('height', '16');
+                const shape = document.createElementNS(ns, 'rect');
+                for (const [name, value] of Object.entries({width: '16', height: '16', fill: '#000', stroke: '#000'})) {
+                    shape.setAttribute(name, value);
+                }
+                logo.append(shape);
+                // Count requests for the full markup in the renderer's own world.
+                // A small fixture stands in for a subtree of any serialized size.
+                let reads = 0;
+                logo.dataset.markupReads = '0';
+                Object.defineProperty(logo, 'outerHTML', {get() {
+                    logo.dataset.markupReads = String(++reads);
+                    return '';
+                }});
+                document.body.append(logo);
+            },
+        });
+    }, page.url());
+
+    await page.waitForSelector('#fixture-logo rect[data-darkreader-inline-fill][data-darkreader-inline-stroke]');
+    const result = await page.$eval('#fixture-logo', (logo) => {
+        const style = getComputedStyle(logo.firstElementChild);
+        return {reads: logo.dataset.markupReads, filter: getComputedStyle(logo).filter, fill: style.fill, stroke: style.stroke};
+    });
+    assert.equal(result.reads, '0');
+    assert.equal(result.filter, 'none');
+    assert.notEqual(result.fill, 'rgb(0, 0, 0)');
+    assert.notEqual(result.stroke, 'rgb(0, 0, 0)');
+});
+
 test('Chrome MV3 themes and reuses a small image independently of the page session cache', async (t) => {
     const {browser} = await loadChromeMV3Release(t);
     const page = await browser.newPage();

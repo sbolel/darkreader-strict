@@ -15,7 +15,11 @@ import {getModifiableCSSDeclaration} from './modify-css';
 import type {CSSVariableModifier, ModifiedVarDeclaration} from './variables';
 import {variablesStore} from './variables';
 
+declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
+
+// Strict styles inline SVG elements directly. A live DOM subtree has no input byte limit.
+const analyzeDOMLogosAsImages = !__CHROMIUM_MV3__ || __PLUS__;
 
 interface Overrides {
     [cssProp: string]: {
@@ -141,11 +145,11 @@ export function getInlineOverrideStyle(): string {
             `  ${cssProp}: var(${customProp}) !important;`,
             '}',
         ].join('\n');
-    }).concat([
+    }).concat(analyzeDOMLogosAsImages ? [
         '[data-darkreader-inline-invert] {',
         '    filter: invert(100%) hue-rotate(180deg);',
         '}',
-    ]).join('\n');
+    ] : []).join('\n');
 }
 
 function getInlineStyleElements(root: Node) {
@@ -292,8 +296,10 @@ export function stopWatchingForInlineStyles(): void {
     stopAttrObservers.clear();
     inlineStringValueCache.clear();
     inlineStyleCache = new WeakMap();
-    svgInversionCache = new WeakSet();
-    svgAnalysisConditionCache = new WeakMap();
+    if (analyzeDOMLogosAsImages) {
+        svgInversionCache = new WeakSet();
+        svgAnalysisConditionCache = new WeakMap();
+    }
     resetInlineStyleLoopDetection();
 }
 
@@ -530,8 +536,8 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
     }
 
     const isSVGElement = element instanceof SVGElement;
-    const svg = isSVGElement ? element.ownerSVGElement ?? (element instanceof SVGSVGElement ? element : null) : null;
-    if (isSVGElement && theme.mode === 1 && svg) {
+    const svg = analyzeDOMLogosAsImages && isSVGElement ? element.ownerSVGElement ?? (element instanceof SVGSVGElement ? element : null) : null;
+    if (svg && theme.mode === 1) {
         if (svgInversionCache.has(svg)) {
             return;
         }

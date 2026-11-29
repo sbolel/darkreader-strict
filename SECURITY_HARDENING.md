@@ -26,6 +26,8 @@ The vault list covers 1Password, Bitwarden (.com and .eu), Dashlane, the Proton 
 
 The site-fix compiler covers extension-supplied CSS. Custom styles explicitly entered in the stylesheet editor or DevTools are applied as authored.
 
+Strict themes inline SVG logos through their individual fill and stroke colors. It skips automatic whole-logo inversion because serializing a live SVG subtree would allocate the full markup before its size could be checked. SVG images supplied as bounded data or same-origin resources still go through image analysis.
+
 Sync cleanup uses the browser’s key inventory where available. On Chrome versions before 130, the trusted worker reads the quota-bounded sync area to obtain its key names and immediately discards the values. Normal settings loads and exports request only recognized fields. An offline device can deliver fragments after cleanup. The next save of the affected field scans again. The concurrency regressions use two simulated profiles with different delivery orders. Live cloud-account synchronization has not been exercised.
 
 ### Why background stylesheet requests fail closed
