@@ -1,7 +1,9 @@
+import {isRestrictedSensitiveUrl} from './sensitive-url';
 import type {UserSettings, TabInfo} from '../definitions';
 
 import {cachedFactory} from './cache';
 
+declare const __CHROMIUM_MV3__: boolean;
 declare const __THUNDERBIRD__: boolean;
 
 let anchor: HTMLAnchorElement;
@@ -341,6 +343,9 @@ function isInListOptimized(url: string, list: string[]) {
 }
 
 export function isURLEnabled(url: string, userSettings: UserSettings, {isProtected, isInDarkList, isDarkThemeDetected}: Partial<TabInfo>, isAllowedFileSchemeAccess = true): boolean {
+    if ((__CHROMIUM_MV3__ || /^https?:/i.test(url)) && isRestrictedSensitiveUrl(url)) {
+        return false;
+    }
     if (isLocalFile(url) && !isAllowedFileSchemeAccess) {
         return false;
     }

@@ -26,6 +26,12 @@ const jsEntries = [
         reloadType: reload.FULL,
     },
     {
+        src: 'src/inject/entry.ts',
+        dest: 'inject/entry.js',
+        reloadType: reload.FULL,
+        platforms: [PLATFORM.CHROMIUM_MV3, PLATFORM.CHROMIUM_MV3_PLUS],
+    },
+    {
         src: 'src/inject/index.ts',
         dest: 'inject/index.js',
         reloadType: reload.FULL,
@@ -71,16 +77,6 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
 
     let replace = {};
     switch (platform) {
-        case PLATFORM.FIREFOX_MV2:
-        case PLATFORM.THUNDERBIRD:
-            if (entry.src === 'src/ui/popup/index.tsx') {
-                break;
-            }
-            replace = {
-                'chrome.fontSettings.getFontList': `chrome['font' + 'Settings']['get' + 'Font' + 'List']`,
-                'chrome.fontSettings': `chrome['font' + 'Settings']`,
-            };
-            break;
         case PLATFORM.CHROMIUM_MV3:
         case PLATFORM.CHROMIUM_MV3_PLUS:
             replace = {

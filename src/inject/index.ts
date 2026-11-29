@@ -1,3 +1,4 @@
+import {isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import type {DebugMessageBGtoCS, MessageBGtoCS, MessageCStoBG, MessageCStoUI, MessageUItoCS} from '../definitions';
 import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, MessageTypeBGtoCS, MessageTypeCStoBG, MessageTypeCStoUI, MessageTypeUItoCS} from '../utils/message';
@@ -93,6 +94,9 @@ function sendMessage(message: MessageCStoBG | MessageCStoUI): true | undefined {
 }
 
 function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) {
+    if (unloaded) {
+        return;
+    }
     if (__DEBUG__ && message.type === DebugMessageTypeBGtoCS.RELOAD) {
         logWarn('Cleaning up before update');
         cleanup();
@@ -167,6 +171,8 @@ function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) 
             collectCSS().then((collectedCSS) => sendMessage({type: MessageTypeCStoUI.EXPORT_CSS_RESPONSE, data: collectedCSS}));
             break;
         case MessageTypeBGtoCS.UNSUPPORTED_SENDER:
+            cleanup();
+            // fallthrough
         case MessageTypeBGtoCS.CLEAN_UP:
             removeStyle();
             removeSVGFilter();
@@ -228,6 +234,13 @@ if (!isPictureInPicture) {
     );
 }
 
+if (__CHROMIUM_MV3__) {
+    window.navigation?.addEventListener('currententrychange', () => {
+        if (!unloaded && isRestrictedSensitiveUrl(location.href)) {
+            onMessage({type: MessageTypeBGtoCS.UNSUPPORTED_SENDER, scriptId});
+        }
+    });
+}
 chrome.runtime.onMessage.addListener(onMessage);
 sendConnectionOrResumeMessage(MessageTypeCStoBG.DOCUMENT_CONNECT);
 scheduleConnectionRetry();

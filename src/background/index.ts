@@ -61,7 +61,9 @@ declare const __CHROMIUM_MV3__: boolean;
 
 if (__CHROMIUM_MV3__) {
     chrome.runtime.onInstalled.addListener(async () => {
-        Extension.isFirstLoad = true;
+        for (const name of ['wakeup-alarm', 'newsmaker', 'network']) {
+            chrome.alarms?.clear(name);
+        }
         const legacy = await chrome.scripting.getRegisteredContentScripts({ids: ['stylesheet-proxy', 'content-scripts']});
         if (legacy.length > 0) {
             await chrome.scripting.unregisterContentScripts({ids: legacy.map(({id}) => id)});
@@ -85,7 +87,7 @@ if (__WATCH__) {
         const socket = new WebSocket(`ws://localhost:${PORT}`);
         const send = (message: {type: string}) => socket.send(JSON.stringify(message));
         socket.onmessage = (e) => {
-            chrome.alarms.onAlarm.removeListener(socketAlarmListener);
+            chrome.alarms?.onAlarm.removeListener(socketAlarmListener);
 
             const message = JSON.parse(e.data);
             if (message.type.startsWith('reload:')) {
@@ -118,8 +120,8 @@ if (__WATCH__) {
             }
         };
         socket.onclose = () => {
-            chrome.alarms.onAlarm.addListener(socketAlarmListener);
-            chrome.alarms.create(ALARM_NAME, {delayInMinutes: PING_INTERVAL_IN_MINUTES});
+            chrome.alarms?.onAlarm.addListener(socketAlarmListener);
+            chrome.alarms?.create(ALARM_NAME, {delayInMinutes: PING_INTERVAL_IN_MINUTES});
         };
     };
 

@@ -1,3 +1,4 @@
+import {isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import type {MessageBGtoCS, MessageCStoBG} from '../definitions';
 import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector} from '../utils/media-query';
 import {MessageTypeCStoBG} from '../utils/message';
@@ -40,6 +41,10 @@ function sendMessage(message: MessageCStoBG): void {
 }
 
 function notifyOfColorScheme(isDark: boolean): void {
+    if (isRestrictedSensitiveUrl(location.href)) {
+        cleanup();
+        return;
+    }
     sendMessage({type: MessageTypeCStoBG.COLOR_SCHEME_CHANGE, data: {isDark}});
 }
 

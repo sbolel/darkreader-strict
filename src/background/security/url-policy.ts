@@ -1,13 +1,21 @@
-import {isLocalHostname} from '../../utils/network';
+import {isRestrictedSensitiveUrl} from '../../utils/sensitive-url';
+
+export {isRestrictedSensitiveUrl};
 
 const maxResponseBytes = 2 * 1024 * 1024;
+
+export function isAllowedContentSender(sender: chrome.runtime.MessageSender): boolean {
+    return sender.id === chrome.runtime.id && Number.isInteger(sender.tab?.id) && sender.tab!.id! >= 0 &&
+        !isRestrictedSensitiveUrl(sender.url) && !isRestrictedSensitiveUrl(sender.tab?.url) &&
+        (sender.origin == null || sender.origin === new URL(sender.url!).origin);
+}
 
 export function isAllowedFetchURL(value: string): boolean {
     try {
         const url = new URL(value);
         const host = url.hostname.replace(/\.$/, '');
         return url.protocol === 'https:' && !url.port && !url.username && !url.password &&
-            !isLocalHostname(host) && !/(^|\.)(darkreader\.org|raw\.githubusercontent\.com)$/.test(host);
+            !isRestrictedSensitiveUrl(value) && !/(^|\.)(darkreader\.org|raw\.githubusercontent\.com)$/.test(host);
     } catch {
         return false;
     }

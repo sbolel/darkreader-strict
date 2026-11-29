@@ -8,8 +8,9 @@ import {getURLHostOrProtocol} from '../utils/url';
 import IconManager from './icon-manager';
 
 import {makeFirefoxHappy} from './make-firefox-happy';
-import {ASSERT, logInfo, logWarn} from './utils/log';
+import {ASSERT, logWarn} from './utils/log';
 import Messenger from './messenger';
+import {isAllowedContentSender, isRestrictedSensitiveUrl} from './security/url-policy';
 import {isPanel} from './utils/tab';
 
 declare const __CHROMIUM_MV2__: boolean;
@@ -79,6 +80,27 @@ export default class TabManager {
 
         const onMessage = (message: MessageCStoBG | MessageUItoBG, sender: chrome.runtime.MessageSender, sendResponse: (response: any) => any) => {
             if (isFirefox && makeFirefoxHappy(message, sender, sendResponse)) {
+                return false;
+            }
+
+            if (__CHROMIUM_MV3__ && message.type === MessageTypeCStoBG.REQUEST_INJECTION) {
+                if (isAllowedContentSender(sender) && sender.documentId) {
+                    const files = ['inject/fallback.js', 'inject/index.js'];
+                    if (sender.frameId === 0) {
+                        files.push('inject/color-scheme-watcher.js');
+                    }
+                    chrome.scripting.executeScript({
+                        target: {tabId: sender.tab!.id!, documentIds: [sender.documentId]},
+                        world: 'ISOLATED',
+                        injectImmediately: true,
+                        files,
+                    }).catch((err) => logWarn('Document injection failed', err));
+                }
+                return false;
+            }
+            if (__CHROMIUM_MV3__ && (message.type === MessageTypeCStoBG.DOCUMENT_CONNECT ||
+                message.type === MessageTypeCStoBG.DOCUMENT_RESUME) && !isAllowedContentSender(sender)) {
+                sendResponse('unsupportedSender');
                 return false;
             }
 
@@ -265,6 +287,20 @@ export default class TabManager {
 
         chrome.runtime.onMessage.addListener(onMessage);
 
+        if (__CHROMIUM_MV3__) {
+            chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+                if (!change.url || !isRestrictedSensitiveUrl(change.url)) {
+                    return;
+                }
+                await TabManager.stateManager.loadState();
+                for (const [frame, info] of Object.entries(TabManager.tabs[tabId] || {})) {
+                    TabManager.sendDocumentMessage(tabId, info.documentId!, {
+                        type: MessageTypeBGtoCS.UNSUPPORTED_SENDER,
+                        scriptId: info.scriptId,
+                    }, Number(frame));
+                }
+            });
+        }
         chrome.tabs.onRemoved.addListener(async (tabId) => TabManager.removeFrame(tabId, 0));
     }
 
@@ -402,25 +438,15 @@ export default class TabManager {
 
     static async updateContentScript(options: {runOnProtectedPages: boolean}): Promise<void> {
         (await queryTabs({discarded: false}))
-            .filter((tab) => __CHROMIUM_MV3__ || options.runOnProtectedPages || canInjectScript(tab.url))
+            .filter((tab) => options.runOnProtectedPages || canInjectScript(tab.url))
             .filter((tab) => !TabManager.tabs[tab.id!])
             .forEach((tab) => {
-                if (__CHROMIUM_MV3__) {
-                    chrome.scripting.executeScript({
-                        target: {
-                            tabId: tab.id!,
-                            allFrames: true,
-                        },
-                        files: ['/inject/index.js'],
-                    }, () => logInfo('Could not update content script in tab', tab, chrome.runtime.lastError));
-                } else {
-                    chrome.tabs.executeScript(tab.id!, {
-                        runAt: 'document_start',
-                        file: '/inject/index.js',
-                        allFrames: true,
-                        matchAboutBlank: true,
-                    });
-                }
+                chrome.tabs.executeScript(tab.id!, {
+                    runAt: 'document_start',
+                    file: '/inject/index.js',
+                    allFrames: true,
+                    matchAboutBlank: true,
+                });
             });
     }
 

@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "minimum_chrome_version": "106.0.0.0",
     "action": {
-        "default_title": "Dark Reader",
+        "default_title": "Dark Reader Strict",
         "default_icon": {
             "38": "icons/dr_active_38.png",
             "19": "icons/dr_active_19.png"
@@ -21,37 +21,68 @@
     "content_scripts": [
         {
             "matches": [
-                "<all_urls>"
+                "*://*/*"
             ],
             "js": [
-                "inject/fallback.js",
-                "inject/index.js"
+                "inject/entry.js"
             ],
             "run_at": "document_start",
             "all_frames": true,
-            "match_about_blank": true,
-            "world": "ISOLATED"
-        },
-        {
-            "matches": [
-                "<all_urls>"
-            ],
-            "js": [
-                "inject/color-scheme-watcher.js"
-            ],
-            "run_at": "document_idle",
-            "all_frames": false,
             "match_about_blank": false,
-            "world": "ISOLATED"
+            "world": "ISOLATED",
+            "exclude_matches": [
+                "*://*.localhost/*",
+                "*://*.local/*",
+                "*://*.internal/*",
+                "*://*.lan/*",
+                "*://*.home.arpa/*",
+                "*://127.0.0.1/*",
+                "*://0.0.0.0/*",
+                "*://*.1password.com/*",
+                "*://*.bitwarden.com/*",
+                "*://*.bitwarden.eu/*",
+                "*://*.pass.proton.me/*",
+                "*://*.dashlane.com/*",
+                "*://accounts.google.com/*",
+                "*://login.microsoftonline.com/*",
+                "*://*.okta.com/*",
+                "*://*.duosecurity.com/*",
+                "*://*.proton.me/pass",
+                "*://*.proton.me/pass/*"
+            ],
+            "exclude_globs": [
+                "*://[*",
+                "*://0.*/*",
+                "*://10.*/*",
+                "*://127.*/*",
+                "*://169.254.*/*",
+                "*://192.168.*/*",
+                "*://172.16.*/*",
+                "*://172.17.*/*",
+                "*://172.18.*/*",
+                "*://172.19.*/*",
+                "*://172.20.*/*",
+                "*://172.21.*/*",
+                "*://172.22.*/*",
+                "*://172.23.*/*",
+                "*://172.24.*/*",
+                "*://172.25.*/*",
+                "*://172.26.*/*",
+                "*://172.27.*/*",
+                "*://172.28.*/*",
+                "*://172.29.*/*",
+                "*://172.30.*/*",
+                "*://172.31.*/*"
+            ]
         }
     ],
     "permissions": [
         "alarms",
-        "fontSettings",
         "scripting",
         "storage"
     ],
     "host_permissions": [
         "*://*/*"
-    ]
+    ],
+    "name": "Dark Reader Strict"
 }
