@@ -1,17 +1,12 @@
-import Messenger from '../../../src/background/messenger';
-import {fetchStylesheet, isAllowedFetchURL, isRestrictedSensitiveUrl} from '../../../src/background/security/url-policy';
+import {isRestrictedSensitiveUrl} from '../../../src/background/security/url-policy';
+import TabManager from '../../../src/background/tab-manager';
 import {DEFAULT_SETTINGS} from '../../../src/defaults';
+import {MessageTypeBGtoCS, MessageTypeCStoBG} from '../../../src/utils/message';
 import {isURLEnabled} from '../../../src/utils/url';
 
-const cssURL = 'https://cdn.example.com/styles.css';
-const cap = 2 * 1024 * 1024;
-
-afterEach(() => {
-    jest.restoreAllMocks();
-    jest.useRealTimers();
-});
-
-const blockedURLs = [
+const stylesheetURLs = [
+    'https://cdn.example.com/theme.css', 'https://cdn.example.com:443/theme.css', 'https://cdn.example.com./theme.css',
+    'https://site.example.org/theme.css',
     '', '/relative.css', 'http://example.com/', 'ftp://example.com/', 'file:///style.css',
     'data:text/css,body{}', 'blob:https://example.com/style', 'javascript:void(0)', 'about:blank',
     'chrome-extension://abc/style.css', 'chrome://settings/', 'wss://example.com/', 'ws://example.com/',
@@ -26,17 +21,6 @@ const blockedURLs = [
     'https://DarkReader.org./blog/posts.json', 'https://raw.githubusercontent.com/config',
 ];
 
-test.each(blockedURLs)('rejects %j before fetch', async (url) => {
-    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
-    expect(isAllowedFetchURL(url)).toBe(false);
-    await expect(fetchStylesheet(url)).rejects.toThrow('URL is restricted');
-    expect(fetch).not.toHaveBeenCalled();
-});
-
-test.each([cssURL, 'https://cdn.example.com:443/a', 'https://cdn.example.com./a'])('allows %s', (url) => {
-    expect(isAllowedFetchURL(url)).toBe(true);
-});
-
 test.each([
     'http://router/', 'https://host.local/', 'https://a.b.localhost./', 'https://10.0.0.5/',
     'https://100.127.255.255/', 'https://[fc00::2]/', 'https://1password.com/', 'https://my.1password.com/',
@@ -48,7 +32,6 @@ test.each([
     const settings = {...DEFAULT_SETTINGS, enableForProtectedPages: true, enabledFor: ['*'], enabledByDefault: true};
     expect(isRestrictedSensitiveUrl(url)).toBe(true);
     expect(isURLEnabled(url, settings, {isProtected: false})).toBe(false);
-    expect(isAllowedFetchURL(url)).toBe(false);
 });
 
 test.each(['https://notbitwarden.com/', 'https://bitwarden.com.example.com/', 'https://proton.me/mail',
@@ -56,98 +39,76 @@ test.each(['https://notbitwarden.com/', 'https://bitwarden.com.example.com/', 'h
     expect(isRestrictedSensitiveUrl(url)).toBe(false);
 });
 
-function cssResponse(chunks: Uint8Array[], headers: Record<string, string> = {}) {
-    const body = new ReadableStream({
-        start(controller) {
-            chunks.forEach((chunk) => controller.enqueue(chunk));
-            controller.close();
-        },
-    });
-    return new Response(body, {headers: {'Content-Type': 'text/css', ...headers}});
-}
-
-test('uses the strict request options and decodes UTF-8 across chunks', async () => {
-    const bytes = new TextEncoder().encode('/* é */');
-    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(cssResponse([bytes.slice(0, 4), bytes.slice(4)], {'Content-Type': 'Text/CSS; charset=utf-8'}));
-    await expect(fetchStylesheet(cssURL)).resolves.toBe('/* é */');
-    expect(fetch).toHaveBeenCalledWith(cssURL, {
-        credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', redirect: 'error', signal: expect.any(AbortSignal),
-    });
-});
-
-test.each(['text/html', 'image/png', 'text/css-unsafe', 'text/plain', ''])('rejects unexpected MIME %j', async (mime) => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('body{}', {headers: {'Content-Type': mime}}));
-    await expect(fetchStylesheet(cssURL)).rejects.toThrow('CSS response');
-});
-
-test.each([302, 404])('rejects HTTP status %i without another request', async (status) => {
-    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, {status, headers: {'Content-Type': 'text/css'}}));
-    await expect(fetchStylesheet(cssURL)).rejects.toThrow();
-    expect(fetch).toHaveBeenCalledTimes(1);
-});
-
-test('rejects excessive Content-Length before reading', async () => {
-    const response = cssResponse([], {'Content-Length': String(cap + 1)});
-    const reader = jest.spyOn(response.body!, 'getReader');
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(response);
-    await expect(fetchStylesheet(cssURL)).rejects.toThrow('size limit');
-    expect(reader).not.toHaveBeenCalled();
-});
-
-test.each([{}, {'Content-Length': '1'}])('enforces the cumulative limit with headers %j', async (headers) => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(cssResponse([new Uint8Array(cap), new Uint8Array(1)], headers as Record<string, string>));
-    await expect(fetchStylesheet(cssURL)).rejects.toThrow('size limit');
-});
-
-test('accepts exactly 2 MiB', async () => {
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(cssResponse([new Uint8Array(cap)]));
-    expect((await fetchStylesheet(cssURL)).length).toBe(cap);
-});
-
-test('aborts a stalled body at 5000 ms even after receiving headers', async () => {
-    jest.useFakeTimers();
-    let signal: AbortSignal;
-    jest.spyOn(globalThis, 'fetch').mockImplementation(async (_, init) => {
-        signal = init!.signal!;
-        return new Response(new ReadableStream({
-            start(controller) {
-                signal.addEventListener('abort', () => controller.error(new Error('aborted')));
-            },
-        }), {headers: {'Content-Type': 'text/css'}});
-    });
-    const result = expect(fetchStylesheet(cssURL)).rejects.toThrow('aborted');
-    await jest.advanceTimersByTimeAsync(4999);
-    expect(signal!.aborted).toBe(false);
-    await jest.advanceTimersByTimeAsync(1);
-    await result;
-});
-
-describe('content-script fetch messages', () => {
+describe('background stylesheet messages', () => {
     const sender = {
-        id: 'extension', frameId: 0, url: 'https://site.example.org/', origin: 'https://site.example.org',
+        id: 'extension', frameId: 0, documentId: 'document', url: 'https://site.example.org/', origin: 'https://site.example.org',
         tab: {id: 0, url: 'https://site.example.org/'},
     } as chrome.runtime.MessageSender;
-    const request = {url: cssURL, responseType: 'text', mimeType: 'text/css', origin: 'https://site.example.org'};
+    const request = {
+        type: MessageTypeCStoBG.FETCH, id: 'request-id',
+        data: {url: 'https://cdn.example.com/theme.css', responseType: 'text', mimeType: 'text/css', origin: sender.origin},
+    };
+    let onMessage: Parameters<typeof chrome.runtime.onMessage.addListener>[0];
+    const sendMessage = jest.fn().mockResolvedValue(undefined);
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('body {}', {headers: {'Content-Type': 'text/css'}}));
 
-    beforeAll(() => Object.defineProperty(globalThis, 'chrome', {value: {runtime: {id: 'extension'}}, configurable: true}));
-    afterAll(() => Reflect.deleteProperty(globalThis, 'chrome'));
+    beforeAll(() => {
+        function addListener(listener: typeof onMessage) {
+            onMessage = listener;
+        }
+        const chromeMock = {
+            runtime: {id: sender.id, onMessage: {addListener}},
+            storage: {session: {}},
+            tabs: {sendMessage, onRemoved: {addListener: jest.fn()}, onUpdated: {addListener: jest.fn()}},
+        };
+        Object.defineProperty(globalThis, 'chrome', {configurable: true, value: chromeMock});
+        Object.assign(globalThis, {__CHROMIUM_MV3__: true});
+        TabManager.init({getConnectionMessage: jest.fn(), getTabMessage: jest.fn(), onColorSchemeChange: jest.fn(), waitUntilReady: jest.fn()});
+    });
+    beforeEach(() => {
+        sendMessage.mockClear();
+        fetch.mockClear();
+    });
+    afterAll(() => {
+        Object.assign(globalThis, {__CHROMIUM_MV3__: false});
+        Reflect.deleteProperty(globalThis, 'chrome');
+        fetch.mockRestore();
+    });
 
-    test.each([{tab: undefined}, {tab: {id: -1}}, {url: undefined}, {url: 'about:blank'},
+    function dispatch(data: unknown, source = sender, id = request.id) {
+        onMessage({...request, id, data}, source, jest.fn());
+    }
+
+    function expectDenial(id = request.id) {
+        expect(fetch).not.toHaveBeenCalled();
+        expect(sendMessage).toHaveBeenCalledWith(sender.tab!.id, {
+            type: MessageTypeBGtoCS.FETCH_RESPONSE, id, error: 'Background stylesheet requests are disabled',
+        }, {documentId: sender.documentId});
+    }
+
+    test.each(stylesheetURLs)('denies %j before a network request', (url) => {
+        dispatch({...request.data, url});
+        expectDenial();
+    });
+
+    test('repeated requests for the same DNS name are always denied', () => {
+        for (const id of ['first', 'second']) {
+            dispatch(request.data, sender, id);
+            expectDenial(id);
+        }
+        expect(sendMessage).toHaveBeenCalledTimes(2);
+    });
+
+    test.each([null, {responseType: 'data-url'}, {mimeType: 'image/png'}, {targetAddressSpace: 'public'}])('denies payload %j', (data) => {
+        dispatch(data && {...request.data, ...data});
+        expectDenial();
+    });
+
+    test.each([{tab: undefined}, {tab: {id: -1}}, {url: undefined}, {url: 'about:blank'}, {frameId: undefined}, {documentId: undefined},
         {url: 'https://vault.bitwarden.com/'}, {id: 'another'}, {origin: 'null'},
-        {tab: {id: 1, url: 'https://tenant.okta.com/'}}])('rejects invalid sender %j', async (overrides) => {
-        const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
-        await expect(Messenger.fetchStylesheet(request, {...sender, ...overrides} as chrome.runtime.MessageSender)).rejects.toThrow('sender');
+        {tab: {id: 1, url: 'https://tenant.okta.com/'}}])('drops an invalid sender %j', (overrides) => {
+        dispatch(request.data, {...sender, ...overrides} as chrome.runtime.MessageSender);
+        expect(sendMessage).not.toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
-    });
-
-    test.each([{responseType: 'data-url'}, {mimeType: 'image/png'}, {mimeType: undefined}])('rejects non-CSS payload %j', async (overrides) => {
-        const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
-        await expect(Messenger.fetchStylesheet({...request, ...overrides}, sender)).rejects.toThrow('stylesheet requests');
-        expect(fetch).not.toHaveBeenCalled();
-    });
-
-    test('accepts a stylesheet from a public document', async () => {
-        jest.spyOn(globalThis, 'fetch').mockResolvedValue(cssResponse([]));
-        await expect(Messenger.fetchStylesheet(request, sender)).resolves.toBe('');
     });
 });

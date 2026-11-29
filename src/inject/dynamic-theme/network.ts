@@ -3,6 +3,8 @@ import {MessageTypeBGtoCS, MessageTypeCStoBG} from '../../utils/message';
 import {shouldIgnoreCors} from '../../utils/network';
 import {generateUID} from '../../utils/uid';
 
+declare const __CHROMIUM_MV3__: boolean;
+
 interface FetchRequest {
     url: string;
     responseType: 'data-url' | 'text';
@@ -29,16 +31,18 @@ export async function bgFetch(request: FetchRequest): Promise<string> {
     });
 }
 
-chrome.runtime.onMessage.addListener(({type, data, error, id}: MessageBGtoCS) => {
-    if (type === MessageTypeBGtoCS.FETCH_RESPONSE) {
-        const resolve = resolvers.get(id!);
-        const reject = rejectors.get(id!);
-        resolvers.delete(id!);
-        rejectors.delete(id!);
-        if (error) {
-            reject && reject(typeof error === 'string' ? new Error(error) : error);
-        } else {
-            resolve && resolve(data);
+if (!__CHROMIUM_MV3__) {
+    chrome.runtime.onMessage.addListener(({type, data, error, id}: MessageBGtoCS) => {
+        if (type === MessageTypeBGtoCS.FETCH_RESPONSE) {
+            const resolve = resolvers.get(id!);
+            const reject = rejectors.get(id!);
+            resolvers.delete(id!);
+            rejectors.delete(id!);
+            if (error) {
+                reject && reject(typeof error === 'string' ? new Error(error) : error);
+            } else {
+                resolve && resolve(data);
+            }
         }
-    }
-});
+    });
+}

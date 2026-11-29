@@ -3,7 +3,6 @@ import {MessageTypeBGtoUI, MessageTypeUItoBG} from '../utils/message';
 import {HOMEPAGE_URL} from '../utils/links';
 import {isFirefox} from '../utils/platform';
 
-import {fetchStylesheet, isAllowedContentSender} from './security/url-policy';
 import {makeFirefoxHappy} from './make-firefox-happy';
 import {ASSERT} from './utils/log';
 
@@ -69,16 +68,6 @@ export default class Messenger {
                 MessageTypeUItoBG.GET_DEVTOOLS_DATA,
             ].includes(message.type as MessageTypeUItoBG));
         }
-    }
-
-    static async fetchStylesheet(data: MessageCStoBG['data'], sender: chrome.runtime.MessageSender): Promise<string> {
-        if (!isAllowedContentSender(sender)) {
-            throw new Error('Invalid stylesheet sender');
-        }
-        if (data?.responseType !== 'text' || data.mimeType !== 'text/css' || typeof data.url !== 'string') {
-            throw new Error('Only stylesheet requests are supported');
-        }
-        return await fetchStylesheet(data.url);
     }
 
     private static firefoxPortListener(port: chrome.runtime.Port) {

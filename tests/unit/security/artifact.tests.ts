@@ -34,26 +34,28 @@ test('manifest confines scripts to the isolated world on permitted sites', () =>
     expect(existsSync(rootPath(releaseDir, 'inject/proxy.js'))).toBe(false);
 });
 
-test('release worker contains one policy-controlled fetch and no remote service client', () => {
+test('the release worker contains no network transport or DNS lookup', () => {
     const worker = readArtifact(manifest.background!.service_worker!);
-    // Inspect executable calls. The bundled site-fix data can legitimately contain URLs.
+    // Check references as well as calls, so binding fetch to a local alias is covered.
+    // URLs in bundled site-fix data are ordinary strings.
     const file = ts.createSourceFile('worker.js', worker, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
-    const fetchOwners: string[] = [];
-    function visit(node: ts.Node, owner: string) {
-        if (ts.isFunctionDeclaration(node)) {
-            owner = node.name?.text || '';
+    const networkAPIs = new Set(['fetch', 'XMLHttpRequest', 'WebSocket', 'WebTransport', 'EventSource', 'sendBeacon', 'dns']);
+    const references: string[] = [];
+    function visit(node: ts.Node) {
+        if ((ts.isIdentifier(node) || ts.isStringLiteral(node)) && networkAPIs.has(node.text)) {
+            references.push(node.text);
         }
-        if (ts.isCallExpression(node) && /(?:^|\.)fetch$/.test(node.expression.getText(file))) {
-            fetchOwners.push(owner);
-            expect(node.arguments[0].getText(file)).toBe('value');
-        }
-        ts.forEachChild(node, (child) => visit(child, owner));
+        ts.forEachChild(node, visit);
     }
-    visit(file, '');
-    expect(fetchOwners).toEqual(['fetchStylesheet']);
-    expect(worker).toContain('if (!isAllowedFetchURL(value))');
-    expect(worker).not.toMatch(/new (?:XMLHttpRequest|WebSocket)\(|setUninstallURL|fontSettings|world:\s*["']MAIN["']/);
+    visit(file);
+    expect(references).toEqual([]);
+    expect(worker).not.toMatch(/setUninstallURL|fontSettings|world:\s*["']MAIN["']/);
     expect(worker).not.toMatch(/darkreader\.org\/blog\/posts\.json|raw\.githubusercontent\.com\/darkreader\/darkreader\/main\/src\/config/);
+});
+
+test('the release content script omits the stylesheet fetch bridge and its cache', () => {
+    const script = readArtifact('inject/index.js');
+    expect(script).not.toMatch(/MessageTypeCStoBG\.FETCH\b|MessageTypeBGtoCS\.FETCH_RESPONSE\b|__darkreader__cssFetch_/);
 });
 
 test('content and UI bundles omit page-world bridges and OS font queries', () => {

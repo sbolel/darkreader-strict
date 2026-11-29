@@ -9,7 +9,6 @@ import IconManager from './icon-manager';
 
 import {makeFirefoxHappy} from './make-firefox-happy';
 import {ASSERT, logWarn} from './utils/log';
-import Messenger from './messenger';
 import {isAllowedContentSender, isRestrictedSensitiveUrl} from './security/url-policy';
 import {isPanel} from './utils/tab';
 
@@ -51,10 +50,6 @@ enum DocumentState {
     TERMINATED = 4,
     DISCARDED = 5
 }
-
-const stateIndependentMessages: Array<MessageTypeCStoBG | MessageTypeUItoBG> = [
-    MessageTypeCStoBG.FETCH,
-];
 
 /**
  * Note: On Chromium builds, we use documentId if it is available.
@@ -104,7 +99,20 @@ export default class TabManager {
                 return false;
             }
 
-            if (!stateIndependentMessages.includes(message.type) && !TabManager.ready) {
+            if (message.type === MessageTypeCStoBG.FETCH) {
+                // Older content scripts expect a reply addressed to the requesting document.
+                // Chrome cannot guarantee a public peer for a fetch to a hostname.
+                if (isAllowedContentSender(sender) && sender.frameId != null && (!__CHROMIUM_MV3__ || sender.documentId)) {
+                    TabManager.sendDocumentMessage(sender.tab!.id!, sender.documentId!, {
+                        type: MessageTypeBGtoCS.FETCH_RESPONSE,
+                        id: message.id,
+                        error: 'Background stylesheet requests are disabled',
+                    }, sender.frameId);
+                }
+                return false;
+            }
+
+            if (!TabManager.ready) {
                 TabManager.waitUntilReady().then(() => {
                     TabManager.ready = true;
                     onMessage(message, sender, sendResponse);
@@ -251,25 +259,6 @@ export default class TabManager {
                         }
                     }
                     break;
-                }
-
-                case MessageTypeCStoBG.FETCH: {
-                    // Using custom response due to Chrome and Firefox incompatibility
-                    // Sometimes fetch error behaves like synchronous and sends `undefined`
-                    const id = message.id;
-                    // We do not need to use scriptId here since every request has a unique id already
-                    const sendResponse = (response: Partial<MessageBGtoCS>) => {
-                        TabManager.sendDocumentMessage(sender.tab!.id!, sender.documentId!, {type: MessageTypeBGtoCS.FETCH_RESPONSE, id, ...response}, sender.frameId!);
-                    };
-
-                    if (sender.tab?.id == null || sender.frameId == null) {
-                        return false;
-                    }
-                    Messenger.fetchStylesheet(message.data, sender).then(
-                        (data) => sendResponse({data}),
-                        (error: Error) => sendResponse({error: error.message}),
-                    );
-                    return true;
                 }
 
                 case MessageTypeUItoBG.COLOR_SCHEME_CHANGE:

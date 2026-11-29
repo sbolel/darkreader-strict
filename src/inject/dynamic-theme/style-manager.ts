@@ -17,6 +17,7 @@ import {createSheetWatcher} from './watch/sheet-changes';
 
 import {prepareExtendedOverrideSheet, removeExtendedOverrideSheet} from '@plus/dynamic/inject';
 
+declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
 
 declare global {
@@ -153,7 +154,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     const sheetModifier = createStyleSheetModifier();
 
     const observer = new MutationObserver((mutations) => {
-        if (mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
+        if (!__CHROMIUM_MV3__ && mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
             // Sometimes when <style> element text is too long, it
             // may still be loading and contain @import later.
             const cssText = (element.textContent ?? '').trim();
@@ -202,6 +203,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     }
 
     function getRulesSync(): CSSRuleList | null {
+        if (__CHROMIUM_MV3__) {
+            // Chrome enforces origin access for the sheet and each imported sheet in the CSSOM.
+            return safeGetSheetRules();
+        }
         if (corsCopies.has(element)) {
             logInfo('[getRulesSync] Using cors-copy.');
             return corsCopies.get(element)!.cssRules;
@@ -295,10 +300,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
                 }
             }
 
-            if (cssRules) {
-                if (!hasImports(cssRules, false)) {
-                    return cssRules;
-                }
+            if (__CHROMIUM_MV3__ || (cssRules && !hasImports(cssRules, false))) {
+                return cssRules;
             }
 
             try {
@@ -311,7 +314,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
             if (cancelAsyncOperations) {
                 return null;
             }
-        } else if (containsCSSImport()) {
+        } else if (!__CHROMIUM_MV3__ && containsCSSImport()) {
             cssText = element.textContent!.trim();
             cssBasePath = getCSSBaseBath(location.href);
         } else {
@@ -491,8 +494,18 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     const sheetChangeWatcher = createSheetWatcher(element, safeGetSheetRules, update, isAsyncCancelled);
 
+    function onSheetLoad(event: Event) {
+        // Imported rules can become readable after the parent sheet's rule count has settled.
+        if (event.isTrusted) {
+            update();
+        }
+    }
+
     function pause() {
         observer.disconnect();
+        if (__CHROMIUM_MV3__) {
+            element.removeEventListener('load', onSheetLoad);
+        }
         cancelAsyncOperations = true;
         syncStylePositionWatcher && syncStylePositionWatcher.stop();
         sheetChangeWatcher.stop();
@@ -515,6 +528,9 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function watch() {
         observer.observe(element, observerOptions);
+        if (__CHROMIUM_MV3__) {
+            element.addEventListener('load', onSheetLoad);
+        }
         if (element instanceof HTMLStyleElement) {
             sheetChangeWatcher.start();
         }
