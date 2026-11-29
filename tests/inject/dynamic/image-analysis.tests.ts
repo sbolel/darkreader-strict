@@ -113,6 +113,19 @@ async function expectFilteredSVG(background: string, width: number, height: numb
     expect(svg.querySelector('image')?.getAttribute('filter')).toBe('url(#darkreader-image-filter)');
 }
 
+async function waitForBackgroundImage(selector: string, deadline: number, expected: string, matches: (value: string) => boolean) {
+    const element = container.querySelector(selector)!;
+    let observed = getComputedStyle(element).backgroundImage;
+    while (!matches(observed) && performance.now() < deadline) {
+        await timeout(20);
+        observed = getComputedStyle(element).backgroundImage;
+    }
+    if (!matches(observed)) {
+        throw new Error(`${selector} background-image: expected ${expected}, observed ${observed}`);
+    }
+    return observed;
+}
+
 async function getBgImageInfo(bgImageValue: string) {
     const bgImageURL = bgImageValue.match(/^url\("(.*)"\)$/)![1];
     const image = await urlToImage(bgImageURL);
@@ -279,12 +292,39 @@ describe('IMAGE ANALYSIS', () => {
         container.innerHTML = multiline(
             '<style>',
             getSVGImageCSS(images.largeLightImage, 320, 320, 'h1'),
+            getSVGImageCSS(images.darkTransparentIcon, 16, 16, 'i'),
             '</style>',
-            '<h1>Light background</h1>',
+            '<h1>Light background</h1><i></i>',
         );
-        createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        const bgImageValue = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const heading = container.querySelector('h1')!;
+        const originalBackground = getComputedStyle(heading).backgroundImage;
+        const originalIcon = getComputedStyle(container.querySelector('i')!).backgroundImage;
+        const largeImageURL = svgToDataURL(images.largeLightImage);
+
+        // Let the icon's stylesheet update finish while the large image is still waiting to load.
+        let loadLargeImage: (() => void) | undefined;
+        const setImageSource = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+        const imageSourceSpy = spyOnProperty(HTMLImageElement.prototype, 'src', 'set').and.callFake(function (this: HTMLImageElement, url: string) {
+            if (url === largeImageURL) {
+                loadLargeImage = () => setImageSource.call(this, url);
+            } else {
+                setImageSource.call(this, url);
+            }
+        });
+
+        const deadline = performance.now() + 3000;
+        try {
+            createOrUpdateDynamicTheme(theme, null, false);
+            const filteredIcon = await waitForBackgroundImage('i', deadline, 'a filtered icon', (value) => value !== 'none' && value !== originalIcon);
+            expect(loadLargeImage).toBeDefined();
+            expect(getComputedStyle(heading).backgroundImage).toBe(originalBackground);
+            await expectFilteredSVG(filteredIcon, 8, 8, {...theme, sepia: theme.sepia + 10});
+        } finally {
+            imageSourceSpy.and.callThrough();
+            loadLargeImage?.();
+        }
+
+        const bgImageValue = await waitForBackgroundImage('h1', deadline, 'none', (value) => value === 'none');
         expect(bgImageValue).toBe('none');
     });
 
