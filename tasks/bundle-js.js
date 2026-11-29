@@ -116,6 +116,14 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
             throw error;
         },
         plugins: [
+            {
+                name: 'bundled-site-config',
+                transform(source, id) {
+                    if (id.startsWith(absolutePath('src/config/')) && /\.(config|drconf)$/.test(id)) {
+                        return {code: `export default ${JSON.stringify(source)};`, map: null};
+                    }
+                },
+            },
             // Firefox WebDriver implementation does not currently support tab.eval() functions fully,
             // so we have to manually polyfill it via regular eval().
             // This plugin is necessary to avoid (benign) warnings in the console during builds, it just replaces

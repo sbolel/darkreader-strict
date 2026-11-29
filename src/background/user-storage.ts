@@ -19,7 +19,7 @@ export default class UserStorage {
 
     static async loadSettings(): Promise<void> {
         if (!UserStorage.settings) {
-            UserStorage.settings = await UserStorage.loadSettingsFromStorage();
+            UserStorage.settings = {...await UserStorage.loadSettingsFromStorage(), fetchNews: false, syncSitesFixes: false};
         }
     }
 
@@ -99,7 +99,7 @@ export default class UserStorage {
         let local = await readLocalStorage(DEFAULT_SETTINGS);
 
         if (local.schemeVersion < 2) {
-            const sync = await readSyncStorage({schemeVersion: 0});
+            const sync = local.syncSettings ? await readSyncStorage({schemeVersion: 0}) : null;
             if (!sync || sync.schemeVersion < 2) {
                 const deprecatedDefaults = {
                     siteList: [],
@@ -111,10 +111,12 @@ export default class UserStorage {
                 await writeLocalStorage({schemeVersion: 2, ...localTransformed});
                 await removeLocalStorage(Object.keys(deprecatedDefaults));
 
-                const syncDeprecated = await readSyncStorage(deprecatedDefaults);
-                const syncTransformed = UserStorage.migrateSiteListsV2(syncDeprecated);
-                await writeSyncStorage({schemeVersion: 2, ...syncTransformed});
-                await removeSyncStorage(Object.keys(deprecatedDefaults));
+                if (local.syncSettings) {
+                    const syncDeprecated = await readSyncStorage(deprecatedDefaults);
+                    const syncTransformed = UserStorage.migrateSiteListsV2(syncDeprecated);
+                    await writeSyncStorage({schemeVersion: 2, ...syncTransformed});
+                    await removeSyncStorage(Object.keys(deprecatedDefaults));
+                }
 
                 local = await readLocalStorage(DEFAULT_SETTINGS);
             }
@@ -233,7 +235,7 @@ export default class UserStorage {
         };
 
         const {enabledFor, disabledFor} = $settings;
-        const updatedSettings = {...UserStorage.settings, ...$settings};
+        const updatedSettings = {...UserStorage.settings, ...$settings, fetchNews: false, syncSitesFixes: false};
         if (enabledFor) {
             updatedSettings.enabledFor = filterSiteList(enabledFor);
         }
