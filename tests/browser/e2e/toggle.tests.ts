@@ -248,10 +248,10 @@ describe('Toggling the extension', () => {
         expect(await devtoolsUtils.exists('.preview-design-button'));
     });
 
-    it('dynamic themes', async () => {
+    it('should apply the dynamic theme to the page stylesheet', async () => {
         await loadBasicPage('Dynamic styles');
 
-        const numStyles = await pageUtils.evaluateScript(() => document.styleSheets.length);
-        expect(numStyles).toBe(1);
+        expect(await pageUtils.evaluateScript(() => document.documentElement.dataset.darkreaderMode)).toBe('dynamic');
+        await expectStyles([['h1', 'color', 'rgb(255, 26, 26)']]);
     });
 });

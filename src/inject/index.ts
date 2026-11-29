@@ -307,7 +307,7 @@ if (__TEST__) {
         }
     }
 
-    const socket = new WebSocket(`ws://localhost:8894`);
+    const socket = new WebSocket('ws://127.0.0.1:8894');
     socket.onopen = async () => {
         document.addEventListener('test-message', (e) => {
             socket.send(JSON.stringify({

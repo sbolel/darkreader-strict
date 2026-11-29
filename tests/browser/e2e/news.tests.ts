@@ -1,14 +1,7 @@
 describe('News', () => {
-    const newsSelector = 'div.news.news--expanded';
-
-    it('should display news', async () => {
-        await backgroundUtils.setNews([{
-            id: 'some',
-            date: '10',
-            url: '/',
-            headline: 'Test news',
-        }]);
-
-        popupUtils.exists(newsSelector);
+    it('keeps news empty and leaves the banner out of the loaded popup', async () => {
+        await popupUtils.exists('.header__app-toggle');
+        expect((await backgroundUtils.collectData()).news).toEqual([]);
+        await expect(popupUtils.hasElement('.news:not(:has(.news__mobile)), .news-button[href="#news"], .news-section')).resolves.toBe(false);
     });
 });

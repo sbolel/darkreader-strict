@@ -94,6 +94,12 @@ test('the Strict renderer omits whole-DOM SVG logo serialization and inversion',
     expect(script).not.toMatch(/\bouterHTML\b|data-darkreader-inline-invert/);
 });
 
+test('release bundles omit the browser test transport', () => {
+    for (const file of ['background/index.js', 'inject/index.js', 'ui/popup/index.js', 'ui/devtools/index.js']) {
+        expect(readArtifact(file)).not.toContain('ws://127.0.0.1:8894');
+    }
+});
+
 test('content and UI bundles omit page-world bridges and OS font queries', () => {
     const script = readArtifact('inject/index.js');
     expect(script).not.toMatch(/__darkreader__(?:inlineScriptsAllowed|updateSheet|stylesheetProxy__arg|blobURLCheckResponse|isDefined|shadowDomAttaching|adoptedStyleSheetsChange)|__darkreader_activate__|window\.postMessage\(/);

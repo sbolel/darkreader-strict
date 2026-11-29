@@ -30,8 +30,9 @@ export function generateRandomId() {
 
 /**
  * @param {number} port
+ * @param {string} hostname
  */
-export async function createTestServer(port) {
+export async function createTestServer(port, hostname) {
     /** @type {import('http').Server} */
     let server;
     /** @type {{[path: string]: string | import('http').RequestListener}} */
@@ -71,10 +72,13 @@ export async function createTestServer(port) {
      * @returns {Promise<void>}
      */
     function start() {
-        return new Promise((resolve) => {
-            server = http
-                .createServer(handleRequest)
-                .listen(port, () => resolve());
+        return new Promise((resolve, reject) => {
+            server = http.createServer(handleRequest);
+            server.once('error', reject);
+            server.listen(port, '127.0.0.1', () => {
+                server.removeListener('error', reject);
+                resolve();
+            });
 
             server.on('connection', (socket) => {
                 sockets.add(socket);
@@ -121,6 +125,6 @@ export async function createTestServer(port) {
     return {
         setPaths,
         close,
-        url: `http://localhost:${port}`,
+        url: `http://${hostname}:${port}`,
     };
 }

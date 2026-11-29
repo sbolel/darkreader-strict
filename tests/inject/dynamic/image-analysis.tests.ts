@@ -1,6 +1,7 @@
 import '../support/polyfills';
 import {DEFAULT_THEME} from '../../../src/defaults';
 import type {DynamicThemeFix} from '../../../src/definitions';
+import {getSVGFilterMatrixValue} from '../../../src/generators/svg-filter';
 import {createOrUpdateDynamicTheme, removeDynamicTheme} from '../../../src/inject/dynamic-theme';
 import {getImageDetails} from '../../../src/inject/dynamic-theme/image';
 import {getEchoURL} from '../support/echo-client';
@@ -95,6 +96,21 @@ async function urlToImage(url: string) {
         image.onerror = () => reject(`Unable to load image ${url}`);
         image.src = url;
     });
+}
+
+async function expectFilteredSVG(background: string, width: number, height: number, filterTheme = theme) {
+    const filterURL = /url\("(blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\)/.exec(background)?.[1];
+    expect(filterURL).toBeDefined();
+    if (!filterURL) {
+        return;
+    }
+    const response = await fetch(filterURL);
+    const svg = new DOMParser().parseFromString(await response.text(), 'image/svg+xml').documentElement;
+    expect(svg.localName).toBe('svg');
+    expect(svg.getAttribute('width')).toBe(String(width));
+    expect(svg.getAttribute('height')).toBe(String(height));
+    expect(svg.querySelector('feColorMatrix')?.getAttribute('values')).toBe(getSVGFilterMatrixValue(filterTheme));
+    expect(svg.querySelector('image')?.getAttribute('filter')).toBe('url(#darkreader-image-filter)');
 }
 
 async function getBgImageInfo(bgImageValue: string) {
@@ -303,7 +319,9 @@ describe('IMAGE ANALYSIS', () => {
         );
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\("blob:.*"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^url\("[^"]+"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/);
+        await expectFilteredSVG(background, 8, 8);
     });
 
     it('should handle background-image with non-base64 data URL', async () => {
@@ -315,10 +333,12 @@ describe('IMAGE ANALYSIS', () => {
         );
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\("blob:.*"\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^url\("[^"]+"\)$/);
+        await expectFilteredSVG(background, 6, 3, {...theme, sepia: theme.sepia + 10});
     });
 
-    it('should handle background-image with URL and gradient (revered)', async () => {
+    it('should handle background-image with URL and gradient in reverse order', async () => {
         container.innerHTML = multiline(
             '<style>',
             `    h1 { background-image: linear-gradient(red, white), url("${svgToDataURL(images.lightIcon)}");`,
@@ -328,7 +348,9 @@ describe('IMAGE ANALYSIS', () => {
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
         await timeout(500);
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\), url\("blob:.*"\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\), url\("[^"]+"\)$/);
+        await expectFilteredSVG(background, 8, 8);
     });
 
     it('should handle background-image with empty URLs', async () => {
@@ -340,7 +362,9 @@ describe('IMAGE ANALYSIS', () => {
         );
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\(""\), url\(""\), url\("blob:.*"\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^url\(""\), url\(""\), url\("[^"]+"\)$/);
+        await expectFilteredSVG(background, 8, 8);
     });
 
     describe('cross-origin images', () => {

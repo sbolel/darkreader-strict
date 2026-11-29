@@ -133,7 +133,7 @@ if (__TEST__) {
     chrome.tabs.create({url: chrome.runtime.getURL('/ui/popup/index.html'), active: false});
     chrome.tabs.create({url: chrome.runtime.getURL('/ui/devtools/index.html'), active: false});
 
-    const socket = new WebSocket(`ws://localhost:8894`);
+    const socket = new WebSocket('ws://127.0.0.1:8894');
     socket.onopen = async () => {
         // Wait for extension to start
         await extension;
@@ -146,9 +146,9 @@ if (__TEST__) {
         }));
     };
     socket.onmessage = (e) => {
+        const message: TestMessage = JSON.parse(e.data);
+        const {id, type} = message;
         try {
-            const message: TestMessage = JSON.parse(e.data);
-            const {id, type} = message;
             const respond = (data?: ExtensionData | string | boolean | {[key: string]: string} | null) => socket.send(JSON.stringify({
                 data,
                 id,
@@ -191,7 +191,7 @@ if (__TEST__) {
                 }
             }
         } catch (err) {
-            socket.send(JSON.stringify({error: String(err), original: e.data}));
+            socket.send(JSON.stringify({id, error: String(err)}));
         }
     };
 

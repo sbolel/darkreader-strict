@@ -27,6 +27,12 @@ async function patchManifest(platform, debug, watch, test) {
     if (debug && !test && isMV3) {
         patched.permissions.push('tabs');
     }
+    if (debug && test && isMV3 && !isPlus) {
+        const policy = patched.content_security_policy.extension_pages;
+        patched.content_security_policy = {
+            extension_pages: policy.replace("connect-src 'none';", 'connect-src ws://127.0.0.1:8894;'),
+        };
+    }
     if (debug && (isMV2 || isMV3)) {
         patched.version_name = isPlus ? 'Debug Plus' : 'Debug';
     }
