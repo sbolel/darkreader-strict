@@ -18,7 +18,6 @@ test('manifest confines scripts to the isolated world on permitted sites', () =>
     expect(manifest.name).toBe('Dark Reader Strict');
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.permissions?.sort()).toEqual(['alarms', 'scripting', 'storage']);
-    expect(manifest.content_security_policy?.extension_pages).toBe("script-src 'self'; object-src 'none'; connect-src https:;");
     expect(manifest.content_scripts?.length).toBeGreaterThan(0);
     for (const script of manifest.content_scripts!) {
         expect(script.world).toBe('ISOLATED');
@@ -32,6 +31,10 @@ test('manifest confines scripts to the isolated world on permitted sites', () =>
         expect(script.js).toEqual(['inject/entry.js']);
     }
     expect(existsSync(rootPath(releaseDir, 'inject/proxy.js'))).toBe(false);
+});
+
+test('the release CSP denies connections from extension pages and the service worker', () => {
+    expect(manifest.content_security_policy?.extension_pages).toBe("script-src 'self'; object-src 'none'; connect-src 'none';");
 });
 
 test('the release worker contains no network transport or DNS lookup', () => {

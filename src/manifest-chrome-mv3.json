@@ -16,7 +16,7 @@
         "service_worker": "background/index.js"
     },
     "content_security_policy": {
-        "extension_pages": "script-src 'self'; object-src 'none'; connect-src https:;"
+        "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none';"
     },
     "content_scripts": [
         {
