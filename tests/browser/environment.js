@@ -86,6 +86,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
             ],
             enableExtensions: [extensionDir],
             executablePath,
+            dumpio: process.env.CI === 'true',
             headless: true,
             pipe: true,
         });
