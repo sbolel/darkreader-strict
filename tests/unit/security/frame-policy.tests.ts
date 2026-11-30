@@ -100,9 +100,12 @@ test('the worker waits for startup and rechecks each exact document before sched
     try {
         TabManager.init({getConnectionMessage: jest.fn(), getTabMessage: jest.fn(), onColorSchemeChange: jest.fn(), waitUntilReady: () => startup.promise});
         let frameId = 0;
+        const replies = new Map<string, jest.Mock>();
         for (const [documentId, frame] of documents) {
             const sender = {id: 'extension', documentId, frameId: ++frameId, origin: frame.origin, url: frame.location.href, tab: {id: 7, url: top.location.href}};
-            onMessage({type: MessageTypeCStoBG.REQUEST_INJECTION}, sender as chrome.runtime.MessageSender, jest.fn());
+            const reply = jest.fn();
+            replies.set(documentId, reply);
+            expect(onMessage({type: MessageTypeCStoBG.REQUEST_INJECTION}, sender as chrome.runtime.MessageSender, reply)).toBe(true);
         }
         expect(executeScript).not.toHaveBeenCalled();
         intermediate.location.href = `${pathSensitiveOrigin}/pass`;
@@ -111,8 +114,10 @@ test('the worker waits for startup and rechecks each exact document before sched
         expect(executeScript).toHaveBeenCalledTimes(3);
         expect(executeScript.mock.calls[2][0]).toEqual({
             target: {tabId: 7, documentIds: ['sibling']}, world: 'ISOLATED', injectImmediately: true,
-            files: ['inject/fallback.js', 'inject/index.js'],
+            files: ['inject/index.js'],
         });
+        expect(replies.get('child')).toHaveBeenCalledWith(false);
+        expect(replies.get('sibling')).toHaveBeenCalledWith(true);
     } finally {
         Object.assign(globalThis, {__CHROMIUM_MV3__: false});
         Reflect.deleteProperty(globalThis, 'chrome');

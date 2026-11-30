@@ -5,7 +5,7 @@ import * as reload from './reload.js';
 import {createTask} from './task.js';
 import {readJSON, writeJSON} from './utils.js';
 
-async function patchManifest(platform, debug, watch, test) {
+export async function patchManifest(platform, debug, watch, test) {
     const isMV2 = platform === PLATFORM.CHROMIUM_MV2 || platform === PLATFORM.CHROMIUM_MV2_PLUS;
     const isMV3 = platform === PLATFORM.CHROMIUM_MV3 || platform === PLATFORM.CHROMIUM_MV3_PLUS;
     const isPlus = platform === PLATFORM.CHROMIUM_MV2_PLUS || platform === PLATFORM.CHROMIUM_MV3_PLUS;
@@ -27,10 +27,14 @@ async function patchManifest(platform, debug, watch, test) {
     if (debug && !test && isMV3) {
         patched.permissions.push('tabs');
     }
-    if (debug && test && isMV3 && !isPlus) {
+    if (debug && isMV3 && !isPlus && (test || watch)) {
+        const endpoints = [
+            ...(watch ? [`ws://localhost:${reload.PORT}`] : []),
+            ...(test ? ['ws://127.0.0.1:8894'] : []),
+        ];
         const policy = patched.content_security_policy.extension_pages;
         patched.content_security_policy = {
-            extension_pages: policy.replace("connect-src 'none';", 'connect-src ws://127.0.0.1:8894;'),
+            extension_pages: policy.replace("connect-src 'none';", `connect-src ${endpoints.join(' ')};`),
         };
     }
     if (debug && (isMV2 || isMV3)) {
@@ -56,7 +60,7 @@ const bundleManifestTask = createTask(
     'bundle-manifest',
     manifests,
 ).addWatcher(
-    ['src/manifest*.json'],
+    ['src/manifest.json', 'src/manifest-chrome-mv3.json', 'src/manifest-firefox.json', 'src/manifest-thunderbird.json'],
     async (changedFiles, _, buildPlatforms) => {
         const chrome = changedFiles.some((file) => file.endsWith('manifest.json'));
         const platforms = {};

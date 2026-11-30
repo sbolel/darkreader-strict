@@ -52,6 +52,25 @@ test('the release CSP permits only the UI resources the extension needs', () => 
     expect(manifest.content_security_policy).toEqual(prepareCSPMV3());
 });
 
+test('only debug watch and test builds allow their respective loopback WebSockets', () => {
+    const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
+        import {patchManifest} from './tasks/bundle-manifest.js';
+        const builds = [[false, true, true], [true, false, false], [true, true, false], [true, false, true], [true, true, true]];
+        const directives = await Promise.all(builds.map(async (args) => {
+            const {content_security_policy} = await patchManifest('chrome-mv3', ...args);
+            return content_security_policy.extension_pages.split('; ').find((directive) => directive.startsWith('connect-src '));
+        }));
+        console.log(JSON.stringify(directives));
+    `], {cwd: rootDir, encoding: 'utf8'});
+    expect(JSON.parse(result)).toEqual([
+        "connect-src 'none'",
+        "connect-src 'none'",
+        'connect-src ws://localhost:8890',
+        'connect-src ws://127.0.0.1:8894',
+        'connect-src ws://localhost:8890 ws://127.0.0.1:8894',
+    ]);
+});
+
 test('the release worker contains no network transport or DNS lookup', () => {
     const worker = readArtifact(manifest.background!.service_worker!);
     // Check references as well as calls, so binding fetch to a local alias is covered.

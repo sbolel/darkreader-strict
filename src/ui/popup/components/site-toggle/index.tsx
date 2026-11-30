@@ -1,6 +1,7 @@
 import {m} from 'malevic';
 
 import type {ExtWrapper} from '../../../../definitions';
+import {isRestrictedForTheming} from '../../../../utils/sensitive-url';
 import {getURLHostOrProtocol, isURLEnabled, isPDF} from '../../../../utils/url';
 import {Button} from '../../../controls';
 
@@ -11,8 +12,12 @@ declare const __THUNDERBIRD__: boolean;
 export function getSiteToggleData(props: ExtWrapper) {
     const {data, actions} = props;
     const tab = data.activeTab;
+    const isExcluded = isRestrictedForTheming(tab.url);
 
     function onSiteToggleClick() {
+        if (isExcluded) {
+            return;
+        }
         if (pdf) {
             actions.changeSettings({enableForPDF: !data.settings.enableForPDF});
         } else {
@@ -21,7 +26,7 @@ export function getSiteToggleData(props: ExtWrapper) {
     }
 
     const pdf = isPDF(tab.url);
-    const toggleHasEffect = (
+    const toggleHasEffect = !isExcluded && (
         data.settings.enableForProtectedPages ||
         (!tab.isProtected && !pdf) ||
         tab.isInjected

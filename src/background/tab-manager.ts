@@ -82,7 +82,7 @@ export default class TabManager {
             if (__CHROMIUM_MV3__ && message.type === MessageTypeCStoBG.REQUEST_INJECTION) {
                 if (isAllowedContentSender(sender) && sender.documentId) {
                     const target = {tabId: sender.tab!.id!, documentIds: [sender.documentId]};
-                    const files = ['inject/fallback.js', 'inject/index.js'];
+                    const files = ['inject/index.js'];
                     if (sender.frameId === 0) {
                         files.push('inject/color-scheme-watcher.js');
                     }
@@ -93,9 +93,15 @@ export default class TabManager {
                         func: isDocumentAllowed,
                     })).then(([decision]) => {
                         if (decision?.result === true) {
-                            return chrome.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, files});
+                            return chrome.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, files})
+                                .then(() => true);
                         }
-                    }).catch((err) => logWarn('Document injection failed', err));
+                        return false;
+                    }).then(sendResponse, (err) => {
+                        logWarn('Document injection failed', err);
+                        sendResponse(false);
+                    });
+                    return true;
                 }
                 return false;
             }

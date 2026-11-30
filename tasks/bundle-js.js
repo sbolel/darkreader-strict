@@ -41,6 +41,7 @@ const jsEntries = [
         src: 'src/inject/fallback.ts',
         dest: 'inject/fallback.js',
         reloadType: reload.FULL,
+        platforms: [PLATFORM.CHROMIUM_MV2, PLATFORM.CHROMIUM_MV2_PLUS, PLATFORM.FIREFOX_MV2, PLATFORM.THUNDERBIRD],
     },
     {
         src: 'src/inject/color-scheme-watcher.ts',
@@ -175,7 +176,7 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
     // Check inside each IIFE, before any imported module can install a listener
     // or touch the document after a delayed programmatic injection.
     const guardDocument = (platform === PLATFORM.CHROMIUM_MV3 || platform === PLATFORM.CHROMIUM_MV3_PLUS) &&
-        ['inject/fallback.js', 'inject/index.js', 'inject/color-scheme-watcher.js'].includes(dest);
+        ['inject/index.js', 'inject/color-scheme-watcher.js'].includes(dest);
     await bundle.write({
         file: `${outDir}/${dest}`,
         strict: true,

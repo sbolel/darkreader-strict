@@ -84,7 +84,7 @@ test('Chrome MV3 checks intermediate paths, revokes only their descendants and r
         const byURL = new Map(results.map((entry) => [entry.result.url, entry]));
         await chrome.scripting.executeScript({
             target: {tabId: tab.id, documentIds: [byURL.get(readableChild).documentId]},
-            world: 'ISOLATED', files: ['inject/fallback.js', 'inject/index.js'], injectImmediately: true,
+            world: 'ISOLATED', files: ['inject/entry.js', 'inject/index.js'], injectImmediately: true,
         });
         return [readableChild, unreadableChild, sibling].map((url) => byURL.get(url).result.allowed);
     }, {top, readableChild, unreadableChild, sibling});
@@ -100,4 +100,47 @@ test('Chrome MV3 checks intermediate paths, revokes only their descendants and r
     });
     assert.deepEqual(inlineStyle, {color: 'rgb(255, 0, 0)', overridden: false});
     assert.equal(await frame(sibling).evaluate(hasTheme), true);
+});
+
+
+test('the allowed document has its fallback at first paint while the worker is delayed', async (t) => {
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const worker = await workerTarget.worker();
+    await worker.evaluate(() => {
+        const execute = chrome.scripting.executeScript.bind(chrome.scripting);
+        const gate = new Promise((resolve) => {
+            globalThis.releaseFixtureInjection = resolve;
+        });
+        chrome.scripting.executeScript = async (options) => {
+            if (options.func) {
+                await gate;
+            }
+            return execute(options);
+        };
+    });
+
+    const page = await browser.newPage();
+    await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: 'dark'}]);
+    await page.setRequestInterception(true);
+    page.on('request', (request) => request.respond({
+        status: 200,
+        contentType: 'text/html',
+        body: `<!doctype html><script>
+            window.initialBackground = getComputedStyle(document.documentElement).backgroundColor;
+        </script><p>First paint fixture</p>`,
+    }));
+    try {
+        await page.goto('https://paint.example.org/');
+        assert.equal(await page.evaluate(() => window.initialBackground), 'rgb(24, 26, 27)');
+        await page.waitForFunction(() => performance.getEntriesByName('first-contentful-paint').length > 0, {timeout: 2000});
+        assert.equal(await page.evaluate(() => Boolean(document.querySelector('.darkreader--fallback'))), true);
+        assert.equal(await page.evaluate(() => document.documentElement.dataset.darkreaderMode), undefined);
+    } finally {
+        await worker.evaluate(() => globalThis.releaseFixtureInjection());
+    }
+    await page.waitForFunction(() => document.documentElement.dataset.darkreaderMode === 'dynamic', {timeout: 5000});
+
+    await page.goto('https://paint.local/');
+    assert.equal(await page.evaluate(() => window.initialBackground), 'rgba(0, 0, 0, 0)');
+    assert.equal(await page.evaluate(() => Boolean(document.querySelector('.darkreader'))), false);
 });

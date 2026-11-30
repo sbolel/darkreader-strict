@@ -1,6 +1,12 @@
+import {getLocalMessage} from '../utils/locales';
 import {isMobile} from '../utils/platform';
+import {isRestrictedForTheming} from '../utils/sensitive-url';
 
 declare const __CHROMIUM_MV3__: boolean;
+
+export function getProtectedPageMessage(url: string): string {
+    return isRestrictedForTheming(url) ? 'Excluded by Dark Reader’s safety rules' : getLocalMessage('page_protected');
+}
 
 export function classes(...args: Array<string | {[cls: string]: boolean}>): string {
     const classes: string[] = [];

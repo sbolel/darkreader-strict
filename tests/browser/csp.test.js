@@ -62,6 +62,7 @@ test('Chrome MV3 enforces the extension connection policy', async (t) => {
     const attempts = [
         ['HTTPS fetch', 'https://csp-probe.invalid/'],
         ['WebSocket', 'wss://csp-probe.invalid/'],
+        ['debug-watch WebSocket', 'ws://localhost:8890/'],
     ];
     for (const [name, context] of [['popup', popup], ['service worker', worker]]) {
         for (const [transport, url] of attempts) {
@@ -167,4 +168,29 @@ test('Chrome MV3 enforces the extension connection policy', async (t) => {
             await rm(dir, {recursive: true, force: true});
         }
     });
+});
+
+
+test('settings and popup explain fixed site exclusions', async (t) => {
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const worker = await workerTarget.worker();
+    const options = await browser.newPage();
+    await options.goto(await worker.evaluate(() => chrome.runtime.getURL('/ui/options/index.html')));
+    await options.waitForSelector('.settings-icon-advanced');
+    await options.click('.settings-icon-advanced');
+    await options.waitForFunction(() => document.body.innerText.includes('private-network sites excluded by Dark Reader stay excluded.'));
+
+    const page = await browser.newPage();
+    await page.setRequestInterception(true);
+    page.on('request', (request) => request.respond({status: 200, contentType: 'text/html', body: '<p>Excluded fixture</p>'}));
+    await page.goto('https://copy-fixture.local/');
+    await page.bringToFront();
+    const popupURL = await worker.evaluate(async () => {
+        await chrome.action.openPopup();
+        return chrome.runtime.getURL(chrome.runtime.getManifest().action.default_popup);
+    });
+    const target = await browser.waitForTarget((entry) => entry.type() === 'page' && entry.url() === popupURL);
+    const popup = await target.asPage();
+    await popup.waitForFunction(() => document.body.innerText.includes('Excluded by Dark Reader’s safety rules'), {timeout: 5000});
+    assert.ok(await popup.$('.site-toggle--disabled'));
 });
