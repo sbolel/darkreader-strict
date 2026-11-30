@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -136,6 +136,33 @@ test('Chrome MV3 enforces the extension connection policy', async (t) => {
             const backup = JSON.parse(await readFile(join(dir, 'Dark-Reader-Settings.json'), 'utf8'));
             assert.equal(backup.syncSitesFixes, false);
             assert.ok(Array.isArray(backup.disabledFor));
+        } finally {
+            await rm(dir, {recursive: true, force: true});
+        }
+    });
+
+    await t.test('importing an old backup keeps account sync off', {timeout: 20000}, async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'darkreader-import-'));
+        try {
+            const path = join(dir, 'backup.json');
+            const site = 'restored.example.org';
+            await writeFile(path, JSON.stringify({syncSettings: true, enabledFor: [site]}));
+            const options = await browser.newPage();
+            await options.goto(await worker.evaluate(() => chrome.runtime.getURL('/ui/options/index.html')));
+            await options.waitForSelector('.settings-icon-advanced');
+            await options.click('.settings-icon-advanced');
+            await options.click('.advanced__import-settings-button');
+            const [chooser] = await Promise.all([
+                options.waitForFileChooser(),
+                options.click('.message-box__button-ok'),
+            ]);
+            await chooser.accept([path]);
+            await options.waitForFunction(async (site) => {
+                const stored = await chrome.storage.local.get('enabledFor');
+                return stored.enabledFor?.includes(site);
+            }, {timeout: 5000}, site);
+            assert.equal(await options.evaluate(async () => (await chrome.storage.local.get('syncSettings')).syncSettings), false);
+            assert.deepEqual(await options.evaluate(() => chrome.storage.sync.get(null)), {});
         } finally {
             await rm(dir, {recursive: true, force: true});
         }

@@ -1,4 +1,5 @@
 import '../support/polyfills';
+import {setFetchMethod} from '../../../src/api/fetch';
 import {DEFAULT_THEME} from '../../../src/defaults';
 import type {DynamicThemeFix} from '../../../src/definitions';
 import {getSVGFilterMatrixValue} from '../../../src/generators/svg-filter';
@@ -405,6 +406,29 @@ describe('IMAGE ANALYSIS', () => {
         const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
         expect(background).toMatch(/^url\(""\), url\(""\), url\("[^"]+"\)$/);
         await expectFilteredSVG(background, 8, 8);
+    });
+
+    it('renders a cross-origin icon through the standalone fetch callback', async () => {
+        const url = getEchoURL(images.darkTransparentIcon, 'image/svg+xml');
+        const fetchImage = jasmine.createSpy('fetchImage').and.callFake(async () =>
+            new Response(images.darkTransparentIcon, {headers: {'Content-Type': 'image/svg+xml'}}));
+        container.innerHTML = multiline(
+            '<style>',
+            `i { background-image: url("${url}"); }`,
+            '</style>',
+            '<i></i>',
+        );
+        const original = getComputedStyle(container.querySelector('i')!).backgroundImage;
+        setFetchMethod(fetchImage);
+        try {
+            createOrUpdateDynamicTheme(theme, null, false);
+            const image = await waitForBackgroundImage('i', performance.now() + 3000, 'a filtered icon',
+                (value) => value !== 'none' && value !== original);
+            expect(fetchImage).toHaveBeenCalledOnceWith(url);
+            await expectFilteredSVG(image, 8, 8, {...theme, sepia: theme.sepia + 10});
+        } finally {
+            setFetchMethod(null!);
+        }
     });
 
     describe('cross-origin images', () => {

@@ -3,7 +3,9 @@ import {validateSettings} from '../../../utils/validation';
 
 export function readSettingsBackup(content: string): ReturnType<typeof validateSettings> {
     try {
-        return validateSettings(JSON.parse(content));
+        const {settings, errors} = validateSettings(JSON.parse(content));
+        delete settings.syncSettings;
+        return {settings, errors};
     } catch {
         return {settings: {}, errors: ['The file does not contain valid JSON']};
     }

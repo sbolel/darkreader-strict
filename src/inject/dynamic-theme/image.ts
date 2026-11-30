@@ -2,6 +2,8 @@ import type {Theme} from '../../definitions';
 import {getSVGFilterMatrixValue} from '../../generators/svg-filter';
 import {getSRGBLightness} from '../../utils/color';
 import type {RGBA} from '../../utils/color';
+import {callFetchMethod, hasFetchMethod} from '../../utils/library-fetch';
+import {isExtension} from '../../utils/platform';
 import {logWarn} from '../utils/log';
 
 import {getRasterSize, MAX_IMAGE_BYTES, readImageBytes, readInlineImage, toImageDataURL} from './image-data';
@@ -92,20 +94,45 @@ export function canAnalyzeImage(url: string): boolean {
     try {
         const parsed = new URL(url);
         return ['https:', 'http:', 'blob:'].includes(parsed.protocol) && !parsed.username && !parsed.password &&
-            location.origin !== 'null' && parsed.origin === location.origin;
+            ((location.origin !== 'null' && parsed.origin === location.origin) ||
+                (!isExtension && parsed.protocol !== 'blob:' && hasFetchMethod()));
     } catch {
         return false;
     }
 }
 
-async function fetchImage(url: string, signal: AbortSignal) {
-    const response = await fetch(url, {
-        mode: 'same-origin',
-        credentials: 'omit',
-        referrerPolicy: 'no-referrer',
-        redirect: 'error',
-        signal,
+async function fetchLibraryImage(url: string, signal: AbortSignal): Promise<Response> {
+    let abort!: () => void;
+    const cancelled = new Promise<never>((_, reject) => {
+        abort = () => reject(new Error('Image analysis cancelled'));
+        signal.addEventListener('abort', abort, {once: true});
     });
+    try {
+        if (signal.aborted) {
+            throw new Error('Image analysis cancelled');
+        }
+        const response = callFetchMethod(url).then((result) => {
+            if (signal.aborted) {
+                void result.body?.cancel().catch(() => {});
+                throw new Error('Image analysis cancelled');
+            }
+            return result;
+        });
+        return await Promise.race([response, cancelled]);
+    } finally {
+        signal.removeEventListener('abort', abort);
+    }
+}
+
+async function fetchImage(url: string, signal: AbortSignal) {
+    const response = !isExtension && new URL(url).origin !== location.origin ?
+        await fetchLibraryImage(url, signal) : await fetch(url, {
+            mode: 'same-origin',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+            redirect: 'error',
+            signal,
+        });
     const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() || '';
     if (!response.ok || !/^image\/[\w.+-]+$/.test(type)) {
         void response.body?.cancel().catch(() => {});

@@ -82,6 +82,17 @@ describe('image analysis lifecycle', () => {
             Reflect.deleteProperty(globalThis, key);
         }
     });
+    test('extension policy denies cross-origin images even with a library fetch callback', async () => {
+        const {setFetchMethod} = await import('../../../src/api/fetch');
+        const callback = jest.fn();
+        setFetchMethod(callback);
+        try {
+            await expect(renderer.getImageDetails('https://cdn.example.org/icon.png')).rejects.toThrow('restricted');
+            expect(callback).not.toHaveBeenCalled();
+        } finally {
+            setFetchMethod(null!);
+        }
+    });
     test('analyzes and reuses an ordinary image within the document', async () => {
         const details = await renderer.getImageDetails(png);
         expect(details).toMatchObject({width: 4, height: 4, isLight: true, isLarge: false});

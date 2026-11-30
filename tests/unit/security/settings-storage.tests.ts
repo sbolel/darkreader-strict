@@ -120,7 +120,9 @@ test('backup and direct worker updates use only public fields, preserving privat
         presets: publicSettings.presets.map((preset) => ({...preset, note: 'extra', theme: {...preset.theme, note: 'extra'}})),
         customThemes: publicSettings.customThemes.map((custom) => ({...custom, note: 'extra', theme: {...custom.theme, note: 'extra'}})),
     };
-    expect(readSettingsBackup(JSON.stringify(backup))).toEqual({settings: publicSettings, errors: []});
+    const expectedImport: Partial<UserSettings> = {...publicSettings};
+    delete expectedImport.syncSettings;
+    expect(readSettingsBackup(JSON.stringify(backup))).toEqual({settings: expectedImport, errors: []});
     expect(JSON.parse(writeSettingsBackup(backup))).toEqual(publicSettings);
     UserStorage.set(backup);
     await save();
@@ -336,4 +338,23 @@ test.each([undefined, {invalid: true}, 'private invalid record'])('missing, non-
     }
     expect(await readSyncStorage({enabledFor: []})).toBeNull();
     expect(error).toHaveBeenCalledWith('Could not read synchronized settings');
+});
+
+
+test.each([false, true])('import keeps the destination sync setting (%s)', async (syncSettings) => {
+    local.records.syncSettings = syncSettings;
+    if (syncSettings) {
+        Object.assign(sync.records, {syncSettings, schemeVersion: 2});
+    }
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings.syncSettings).toBe(syncSettings);
+    const {settings, errors} = readSettingsBackup(JSON.stringify({syncSettings: !syncSettings, enabledFor: sites}));
+    expect(errors).toEqual([]);
+    UserStorage.set(settings);
+    await save();
+    expect(UserStorage.settings.syncSettings).toBe(syncSettings);
+    expect(UserStorage.settings.enabledFor).toEqual(sites);
+    if (!syncSettings) {
+        expect(sync.records.enabledFor).toBeUndefined();
+    }
 });
