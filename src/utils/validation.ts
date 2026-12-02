@@ -2,6 +2,7 @@ import {DEFAULT_SETTINGS, DEFAULT_THEME} from '../defaults';
 import type {UserSettings, Theme, ThemePreset, CustomSiteConfig} from '../definitions';
 
 import {AutomationMode} from './automation';
+import {normalizeThemeColor} from './color';
 
 function isBoolean(x: any): x is boolean {
     return typeof x === 'boolean';
@@ -23,8 +24,8 @@ function isNonEmptyString(x: any): x is string {
     return x && isString(x);
 }
 
-function isNonEmptyArrayOfNonEmptyStrings(x: any): x is any[] {
-    return Array.isArray(x) && x.length > 0 && x.every((s) => isNonEmptyString(s));
+function isArrayOfNonEmptyStrings(x: unknown): x is string[] {
+    return Array.isArray(x) && x.every(isNonEmptyString);
 }
 
 function isRegExpMatch(regexp: RegExp) {
@@ -99,6 +100,7 @@ function createValidator() {
 interface SettingValidationResult {
     settings: Partial<UserSettings>;
     errors: string[];
+    warnings?: string[];
 }
 
 export function validateSettings(input: Partial<UserSettings>): SettingValidationResult {
@@ -108,6 +110,7 @@ export function validateSettings(input: Partial<UserSettings>): SettingValidatio
 
     const settings = pickProperties(input, Object.keys(DEFAULT_SETTINGS) as Array<keyof UserSettings>);
     const {validateProperty, validateArray, errors} = createValidator();
+    const warnings: string[] = [];
 
     validateProperty(settings, 'schemeVersion', isNumber, DEFAULT_SETTINGS);
 
@@ -118,23 +121,26 @@ export function validateSettings(input: Partial<UserSettings>): SettingValidatio
         const theme = validateTheme(settings.theme);
         settings.theme = theme.theme as Theme;
         errors.push(...theme.errors);
+        warnings.push(...theme.warnings);
     }
 
     validateProperty(settings, 'presets', isArray, DEFAULT_SETTINGS);
     validateArray(settings, 'presets', (preset: ThemePreset) => {
-        if (!isPlainObject(preset) || !isNonEmptyString(preset.id) || !isNonEmptyString(preset.name) || !isNonEmptyArrayOfNonEmptyStrings(preset.urls)) {
+        if (!isPlainObject(preset) || !isNonEmptyString(preset.id) || !isNonEmptyString(preset.name) || !isArrayOfNonEmptyStrings(preset.urls)) {
             return null;
         }
         const theme = validateTheme(preset.theme);
+        warnings.push(...theme.warnings);
         return theme.errors.length ? null : {id: preset.id, name: preset.name, urls: [...preset.urls], theme: theme.theme as Theme};
     });
 
     validateProperty(settings, 'customThemes', isArray, DEFAULT_SETTINGS);
     validateArray(settings, 'customThemes', (custom: CustomSiteConfig) => {
-        if (!isPlainObject(custom) || !isNonEmptyArrayOfNonEmptyStrings(custom.url) || ('builtIn' in custom && !isBoolean(custom.builtIn))) {
+        if (!isPlainObject(custom) || (!isArrayOfNonEmptyStrings(custom.url) || custom.url.length === 0) || ('builtIn' in custom && !isBoolean(custom.builtIn))) {
             return null;
         }
         const theme = validateTheme(custom.theme);
+        warnings.push(...theme.warnings);
         return theme.errors.length ? null : {url: [...custom.url], theme: theme.theme as Theme, ...(custom.builtIn == null ? {} : {builtIn: custom.builtIn})};
     });
 
@@ -169,17 +175,18 @@ export function validateSettings(input: Partial<UserSettings>): SettingValidatio
     validateProperty(settings, 'enableContextMenus', isBoolean, DEFAULT_SETTINGS);
     validateProperty(settings, 'detectDarkTheme', isBoolean, DEFAULT_SETTINGS);
 
-    return {errors, settings};
+    return {errors, settings, ...(warnings.length > 0 ? {warnings} : {})};
 }
 
 interface ThemeValidationResult {
     theme: Partial<Theme>;
     errors: string[];
+    warnings: string[];
 }
 
 export function validateTheme(input: Partial<Theme> | null | undefined): ThemeValidationResult {
     if (!isPlainObject(input)) {
-        return {errors: ['Theme is not a plain object'], theme: {...DEFAULT_THEME}};
+        return {errors: ['Theme is not a plain object'], warnings: [], theme: {...DEFAULT_THEME}};
     }
 
     const theme = pickProperties(input, Object.keys(DEFAULT_THEME) as Array<keyof Theme>);
@@ -194,17 +201,30 @@ export function validateTheme(input: Partial<Theme> | null | undefined): ThemeVa
     validateProperty(theme, 'textStroke', isNumberBetween(0, 1), DEFAULT_THEME);
     validateProperty(theme, 'engine', isOneOf('dynamicTheme', 'staticTheme', 'cssFilter', 'svgFilter'), DEFAULT_THEME);
     validateProperty(theme, 'stylesheet', isString, DEFAULT_THEME);
-    validateProperty(theme, 'darkSchemeBackgroundColor', isRegExpMatch(/^#[0-9a-f]{6}$/i), DEFAULT_THEME);
-    validateProperty(theme, 'darkSchemeTextColor', isRegExpMatch(/^#[0-9a-f]{6}$/i), DEFAULT_THEME);
-    validateProperty(theme, 'lightSchemeBackgroundColor', isRegExpMatch(/^#[0-9a-f]{6}$/i), DEFAULT_THEME);
-    validateProperty(theme, 'lightSchemeTextColor', isRegExpMatch(/^#[0-9a-f]{6}$/i), DEFAULT_THEME);
-    const isOptionalColor = isRegExpMatch(/^(?:|auto|#[0-9a-f]{6})$/i);
-    validateProperty(theme, 'scrollbarColor', isOptionalColor, DEFAULT_THEME);
-    validateProperty(theme, 'selectionColor', isOptionalColor, DEFAULT_THEME);
+    const warnings: string[] = [];
+    const colors = [
+        'darkSchemeBackgroundColor', 'darkSchemeTextColor', 'lightSchemeBackgroundColor', 'lightSchemeTextColor',
+        'scrollbarColor', 'selectionColor',
+    ] as const;
+    for (const key of colors) {
+        if (!Object.prototype.hasOwnProperty.call(theme, key)) {
+            continue;
+        }
+        const raw = theme[key];
+        const css = typeof raw === 'string' ? raw.trim().toLowerCase() : null;
+        const optional = key === 'scrollbarColor' || key === 'selectionColor';
+        const color = optional && (css === '' || css === 'auto') ? css : css && normalizeThemeColor(css);
+        if (color == null || (!optional && color === '')) {
+            theme[key] = DEFAULT_THEME[key];
+            warnings.push(`Reset invalid color in "${ key }"`);
+        } else {
+            theme[key] = color;
+        }
+    }
     validateProperty(theme, 'styleSystemControls', isBoolean, DEFAULT_THEME);
     validateProperty(theme, 'lightColorScheme', isNonEmptyString, DEFAULT_THEME);
     validateProperty(theme, 'darkColorScheme', isNonEmptyString, DEFAULT_THEME);
     validateProperty(theme, 'immediateModify', isBoolean, DEFAULT_THEME);
 
-    return {errors, theme};
+    return {errors, theme, warnings};
 }

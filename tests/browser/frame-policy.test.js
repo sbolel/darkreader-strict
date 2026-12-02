@@ -32,7 +32,13 @@ test('Chrome MV3 checks intermediate paths, revokes only their descendants and r
             return request.respond({status: 404});
         }
         const markup = children.map((url) => `<iframe src="${url}"></iframe>`).join('');
-        return request.respond({status: 200, contentType: 'text/html', body: `<!doctype html><style>p {color: red}</style><p>Fixture</p>${markup}`});
+        const shadowMarkup = request.url() === readableChild ? `
+            <div id="populated-root"></div><div id="empty-root"></div>
+            <script>
+                document.querySelector('#populated-root').attachShadow({mode: 'open'}).innerHTML = '<p style="color: red">Populated</p>';
+                document.querySelector('#empty-root').attachShadow({mode: 'open'});
+            </script>` : '';
+        return request.respond({status: 200, contentType: 'text/html', body: `<!doctype html><style>p {color: red}</style><p>Fixture</p>${shadowMarkup}${markup}`});
     });
     await page.goto(top);
     function frame(url) {
@@ -55,9 +61,41 @@ test('Chrome MV3 checks intermediate paths, revokes only their descendants and r
         assert.equal(await frame(url).evaluate(hasNoTheme), true, url);
     }
 
+    const expectedShadowStyles = ['darkreader--inline', 'darkreader--invert', 'darkreader--override'];
+    await child.waitForFunction((classes) => ['populated-root', 'empty-root'].every((id) => {
+        const root = document.getElementById(id).shadowRoot;
+        return classes.every((name) => root.querySelector(`.${ name}`));
+    }), {timeout: 5000}, expectedShadowStyles);
+    assert.equal(await child.evaluate(() => {
+        const paragraph = document.getElementById('populated-root').shadowRoot.querySelector('p');
+        return getComputedStyle(paragraph).color;
+    }), 'rgb(255, 26, 26)');
+
+    async function assertCleanShadowRoots() {
+        const observed = await child.evaluate(async (classes) => {
+            const empty = document.getElementById('empty-root').shadowRoot;
+            if (!empty.querySelector('p')) {
+                const paragraph = document.createElement('p');
+                paragraph.style.color = 'red';
+                empty.append(paragraph);
+            }
+            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return ['populated-root', 'empty-root'].map((id) => {
+                const root = document.getElementById(id).shadowRoot;
+                return {
+                    styles: classes.filter((name) => root.querySelector(`.${ name}`)),
+                    color: getComputedStyle(root.querySelector('p')).color,
+                };
+            });
+        }, expectedShadowStyles);
+        const original = {styles: [], color: 'rgb(255, 0, 0)'};
+        assert.deepEqual(observed, [original, original]);
+    }
+
     const branch = [frame(intermediate), frame(readableChild), frame(unreadableChild)];
     await branch[0].evaluate(() => history.pushState({}, '', '/pass/after-navigation'));
     await Promise.all(branch.map((doc) => doc.waitForFunction(hasNoTheme)));
+    await assertCleanShadowRoots();
     assert.equal(await child.$eval('p', (paragraph) => getComputedStyle(paragraph).color), 'rgb(255, 0, 0)');
     assert.equal(await frame(sibling).evaluate(hasTheme), true);
 
@@ -91,6 +129,7 @@ test('Chrome MV3 checks intermediate paths, revokes only their descendants and r
     assert.deepEqual(decisions, [false, false, true]);
     assert.equal(await child.evaluate(hasNoTheme), true);
     assert.equal(await child.evaluate(() => window.fixtureThemeInsertions), 0);
+    await assertCleanShadowRoots();
     const inlineStyle = await child.evaluate(async () => {
         const paragraph = document.createElement('p');
         paragraph.style.color = 'red';

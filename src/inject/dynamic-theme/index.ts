@@ -327,6 +327,7 @@ function createStaticStyleOverrides() {
 }
 
 const shadowRootsWithOverrides = new Set<ShadowRoot>();
+const shadowStyleRepairObservers = new Map<ShadowRoot, MutationObserver>();
 
 function createShadowStaticStyleOverridesInner(root: ShadowRoot) {
     const inlineStyle = createOrUpdateStyle('darkreader--inline', root);
@@ -343,9 +344,11 @@ function createShadowStaticStyleOverridesInner(root: ShadowRoot) {
 }
 
 function delayedCreateShadowStaticStyleOverrides(root: ShadowRoot): void {
+    shadowStyleRepairObservers.get(root)?.disconnect();
     const observer = new MutationObserver((mutations, observer) => {
         // Disconnect observer immediately before making any other changes
         observer.disconnect();
+        shadowStyleRepairObservers.delete(root);
 
         // Do not make any changes unless Dark Reader's fixes have been removed
         for (const {type, removedNodes} of mutations) {
@@ -360,6 +363,7 @@ function delayedCreateShadowStaticStyleOverrides(root: ShadowRoot): void {
         }
     });
     observer.observe(root, {childList: true});
+    shadowStyleRepairObservers.set(root, observer);
 }
 
 function createShadowStaticStyleOverrides(root: ShadowRoot) {
@@ -1033,6 +1037,7 @@ export function removeDynamicTheme(): void {
     shadowRootsWithOverrides.forEach((root) => {
         removeNode(root.querySelector('.darkreader--inline'));
         removeNode(root.querySelector('.darkreader--override'));
+        removeNode(root.querySelector('.darkreader--invert'));
     });
     shadowRootsWithOverrides.clear();
     forEach(styleManagers.keys(), (el) => removeManager(el));
@@ -1056,6 +1061,8 @@ export function removeDynamicTheme(): void {
 }
 
 export function cleanDynamicThemeCache(): void {
+    shadowStyleRepairObservers.forEach((observer) => observer.disconnect());
+    shadowStyleRepairObservers.clear();
     variablesStore.clear();
     parsedURLCache.clear();
     cleanFilterSelectors();

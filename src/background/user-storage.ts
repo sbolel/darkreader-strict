@@ -4,16 +4,24 @@ import type {UserSettings} from '../definitions';
 import {isURLMatched} from '../utils/url';
 import {validateSettings} from '../utils/validation';
 
-import {readSyncStorage, readLocalStorage, writeSyncStorage, writeLocalStorage, writeLocalSettings, removeSyncStorage, removeLocalStorage} from './utils/extension-api';
+import {readSyncStorage, readLocalSettings, writeSyncStorage, writeLocalStorage, writeLocalSettings, removeSyncStorage, removeLocalStorage} from './utils/extension-api';
 import {logWarn} from './utils/log';
 
 
 const SAVE_TIMEOUT = 1000;
+const LEGACY_SITE_LIST_DEFAULTS = {
+    siteList: null as string[] | null,
+    siteListEnabled: null as string[] | null,
+    applyToListedOnly: null as boolean | null,
+};
+const LEGACY_SITE_LIST_KEYS = Object.keys(LEGACY_SITE_LIST_DEFAULTS);
+const SITE_LIST_FIELDS = ['enabledByDefault', 'enabledFor', 'disabledFor'] as const;
 
 export default class UserStorage {
     private static loading: Promise<void> | null = null;
     private static scheduledSave: Promise<void> | null = null;
     private static saves = Promise.resolve();
+    private static unreadableLocalSettings = new Set<string>();
     static settings: Readonly<UserSettings>;
 
     static async loadSettings(): Promise<void> {
@@ -24,6 +32,17 @@ export default class UserStorage {
                 UserStorage.loading = null;
             });
             await UserStorage.loading;
+        }
+    }
+
+    static async loadSettingsWithRetry(): Promise<void> {
+        while (!UserStorage.settings) {
+            try {
+                await UserStorage.loadSettings();
+            } catch {
+                logWarn('Could not load local settings. Retrying.');
+                await new Promise<void>((resolve) => setTimeout(resolve, SAVE_TIMEOUT));
+            }
         }
     }
 
@@ -72,7 +91,7 @@ export default class UserStorage {
         }
     }
 
-    private static migrateSiteListsV2(deprecated: any): Partial<UserSettings> {
+    private static migrateSiteListsV2(deprecated: typeof LEGACY_SITE_LIST_DEFAULTS): Partial<UserSettings> {
         const settings: Partial<UserSettings> = {};
         settings.enabledByDefault = !deprecated.applyToListedOnly;
         if (settings.enabledByDefault) {
@@ -98,38 +117,59 @@ export default class UserStorage {
 
     private static normalizeSettings(stored: UserSettings): UserSettings {
         UserStorage.migrateAutomationSettings(stored);
-        const {settings, errors} = validateSettings(stored);
-        errors.forEach((error) => logWarn(error));
+        const {settings, errors, warnings} = validateSettings(stored);
+        [...errors, ...(warnings ?? [])].forEach((message) => logWarn(message));
         const normalized = {...DEFAULT_SETTINGS, ...settings, fetchNews: false, syncSitesFixes: false};
         UserStorage.migrateBuiltInSVGFilterToCSSFilter(normalized);
         UserStorage.fillDefaults(normalized);
         return normalized;
     }
 
-    private static async migrateSiteLists(settings: UserSettings, sync: boolean): Promise<UserSettings> {
+    private static async migrateSiteLists(
+        settings: UserSettings,
+        local?: {present: Set<string>; unreadable: Set<string>},
+    ): Promise<UserSettings> {
         if (settings.schemeVersion >= 2) {
             return settings;
         }
-        const deprecatedDefaults = {
-            siteList: null as string[] | null,
-            siteListEnabled: null as string[] | null,
-            applyToListedOnly: null as boolean | null,
-        };
-        const deprecated = sync ? await readSyncStorage(deprecatedDefaults) : await readLocalStorage(deprecatedDefaults);
+        const legacy = local ? await readLocalSettings(LEGACY_SITE_LIST_DEFAULTS) : null;
+        const deprecated = legacy ? legacy.values : await readSyncStorage(LEGACY_SITE_LIST_DEFAULTS);
         if (!deprecated) {
             throw new Error('Could not read legacy settings');
         }
         const hasLegacyLists = Object.values(deprecated).some((value) => value !== null);
-        const migrated = {schemeVersion: 2, ...(hasLegacyLists ? UserStorage.migrateSiteListsV2(deprecated) : {})};
-        if (sync) {
-            await writeSyncStorage(migrated);
-            if (hasLegacyLists) {
-                await removeSyncStorage(Object.keys(deprecatedDefaults));
+        const replacement = hasLegacyLists ? UserStorage.migrateSiteListsV2(deprecated) : {};
+        if (local && legacy) {
+            // Preserve modern fields already saved while a legacy list was unreadable.
+            const inputs = {
+                enabledByDefault: 'applyToListedOnly',
+                enabledFor: deprecated.applyToListedOnly ? 'siteList' : 'siteListEnabled',
+                disabledFor: deprecated.applyToListedOnly ? 'applyToListedOnly' : 'siteList',
+            };
+            for (const field of SITE_LIST_FIELDS) {
+                if (local.present.has(field)) {
+                    delete replacement[field];
+                } else if (legacy.unreadable.has('applyToListedOnly') || legacy.unreadable.has(inputs[field])) {
+                    delete replacement[field];
+                    local.unreadable.add(field);
+                }
             }
-        } else {
+            if (legacy.unreadable.size > 0) {
+                local.unreadable.add('schemeVersion');
+                return {...settings, ...replacement};
+            }
+        }
+
+        const migrated = {schemeVersion: 2, ...replacement};
+        if (local) {
             await writeLocalStorage(migrated);
             if (hasLegacyLists) {
-                await removeLocalStorage(Object.keys(deprecatedDefaults));
+                await removeLocalStorage(LEGACY_SITE_LIST_KEYS);
+            }
+        } else {
+            await writeSyncStorage(migrated);
+            if (hasLegacyLists) {
+                await removeSyncStorage(LEGACY_SITE_LIST_KEYS);
             }
         }
         return {...settings, ...migrated};
@@ -137,14 +177,21 @@ export default class UserStorage {
 
     private static async loadSettingsFromStorage(): Promise<UserSettings> {
         const defaults = {...DEFAULT_SETTINGS, automationBehaviour: DEFAULT_SETTINGS.automation.behavior};
-        const local = UserStorage.normalizeSettings(await UserStorage.migrateSiteLists(await readLocalStorage(defaults), false));
+        const {values, ...localRead} = await readLocalSettings(defaults);
+        // A fragment failure in a migration input must not cause a write to
+        // a field whose current value could not be read.
+        const migrationFields = ['schemeVersion', ...SITE_LIST_FIELDS];
+        const unsafeMigration = values.schemeVersion < 2 && migrationFields.some((key) => localRead.unreadable.has(key));
+        const stored = unsafeMigration ? values : await UserStorage.migrateSiteLists(values, localRead);
+        const local = UserStorage.normalizeSettings(stored);
+        UserStorage.unreadableLocalSettings = localRead.unreadable;
         if (!local.syncSettings) {
             return local;
         }
         const synced = await readSyncStorage(defaults);
         if (synced) {
             try {
-                return UserStorage.normalizeSettings(await UserStorage.migrateSiteLists(synced, true));
+                return UserStorage.normalizeSettings(await UserStorage.migrateSiteLists(synced));
             } catch {
                 logWarn('Could not migrate synchronized settings');
             }
@@ -176,7 +223,7 @@ export default class UserStorage {
 
     static saveSyncSetting(sync: boolean): Promise<void> {
         return UserStorage.enqueueSave(async () => {
-            if (UserStorage.settings.syncSettings === sync) {
+            if (UserStorage.settings?.syncSettings === sync) {
                 await UserStorage.persistSettings(true);
             }
         });
@@ -185,6 +232,11 @@ export default class UserStorage {
     private static async persistSettings(syncPreferenceChanged: boolean): Promise<void> {
         const live = UserStorage.settings;
         const {settings} = validateSettings(live);
+        for (const key of Object.keys(settings) as Array<keyof UserSettings>) {
+            if (UserStorage.unreadableLocalSettings.has(key)) {
+                delete settings[key];
+            }
+        }
         if (settings.syncSettings) {
             try {
                 await writeSyncStorage(settings);
@@ -228,8 +280,8 @@ export default class UserStorage {
             }
         });
 
-        const {settings, errors} = validateSettings($settings);
-        errors.forEach((error) => logWarn(error));
+        const {settings, errors, warnings} = validateSettings($settings);
+        [...errors, ...(warnings ?? [])].forEach((message) => logWarn(message));
         const previous = UserStorage.settings;
         const {enabledFor, disabledFor} = settings;
         const updatedSettings = {
@@ -253,6 +305,9 @@ export default class UserStorage {
             updatedSettings.disabledFor = filterSiteList(disabledFor);
         }
 
+        for (const key of Object.keys(settings)) {
+            UserStorage.unreadableLocalSettings.delete(key);
+        }
         UserStorage.settings = updatedSettings;
     }
 }

@@ -50,14 +50,14 @@ export function ImportSettings(props: ViewProps): Malevic.Child {
 
     function importSettings() {
         openFile({extensions: ['json']}, (result: string) => {
-            const {settings, errors} = readSettingsBackup(result);
+            const {settings, errors, warnings} = readSettingsBackup(result);
             if (errors.length) {
                 console.error('Could not import settings', errors);
                 showDialog(`Could not import settings. ${errors[0]}`);
                 return;
             }
             props.actions.changeSettings(settings);
-            showDialog('Settings imported');
+            showDialog(warnings?.length ? 'Settings imported. Invalid colors were reset to defaults.' : 'Settings imported');
         });
     }
 

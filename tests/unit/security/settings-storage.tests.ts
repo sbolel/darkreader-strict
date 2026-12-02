@@ -13,6 +13,7 @@ class StorageArea {
     QUOTA_BYTES_PER_ITEM = 128;
     QUOTA_BYTES = 102400;
     MAX_ITEMS = 512;
+    failGet = false;
     failSet = false;
     failRemove = false;
     pauseSet?: (commit: () => void) => void;
@@ -22,6 +23,10 @@ class StorageArea {
 
     get(keys: string[] | null, done: (data: Record<string, any>) => void) {
         this.reads.push(keys);
+        if (this.failGet) {
+            this.fail(() => done({}));
+            return;
+        }
         const selected = keys ?? Object.keys(this.records);
         done(structuredClone(Object.fromEntries(selected.filter((key) => key in this.records).map((key) => [key, this.records[key]]))));
     }
@@ -357,4 +362,157 @@ test.each([false, true])('import keeps the destination sync setting (%s)', async
     if (!syncSettings) {
         expect(sync.records.enabledFor).toBeUndefined();
     }
+});
+
+
+test.each([
+    ['missing fragment', {__meta_split_count: 2}],
+    ['invalid count', {__meta_split_count: -1}],
+    ['invalid generation', {__meta_split_count: 1, __meta_split_id: 'invalid'}],
+    ['invalid JSON', {__meta_split_count: 1}],
+])('local recovery keeps healthy settings and preserves the unreadable field (%s)', async (_case, metadata) => {
+    const exclusion = 'excluded.example.test';
+    Object.assign(local.records, {
+        enabled: false,
+        disabledFor: [exclusion],
+        enabledFor: metadata,
+        enabledFor_0: '[',
+    });
+    await UserStorage.loadSettings();
+    UserStorage.set({theme: {...UserStorage.settings.theme, contrast: 135}});
+    await save();
+    expect(local.lastSet).not.toHaveProperty('enabledFor');
+    expect(local.records).toMatchObject({enabledFor: metadata, enabledFor_0: '['});
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({enabled: false, disabledFor: [exclusion], theme: {contrast: 135}});
+
+    UserStorage.set({enabledFor: ['replacement.example.test']});
+    await save();
+    expect(local.records.enabledFor).toEqual(['replacement.example.test']);
+    expect(local.records).not.toHaveProperty('enabledFor_0');
+});
+
+test('a damaged large local field cannot consume the fragment budget of a healthy list', async () => {
+    const excluded = ['excluded.example.test'];
+    Object.assign(local.records, {
+        enabled: false,
+        enabledFor: {__meta_split_count: sync.MAX_ITEMS - 1},
+        disabledFor: {__meta_split_count: 1},
+        disabledFor_0: JSON.stringify(excluded),
+    });
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({enabled: false, disabledFor: excluded});
+    UserStorage.set({theme: {...UserStorage.settings.theme, contrast: 132}});
+    await save();
+    expect(local.lastSet).not.toHaveProperty('enabledFor');
+    expect(local.records.disabledFor).toEqual(excluded);
+});
+
+test('a local storage read failure prevents saving and can be retried', async () => {
+    const original = {schemeVersion: 2, enabled: false, disabledFor: ['excluded.example.test']};
+    local.records = structuredClone(original);
+    local.failGet = true;
+    await expect(UserStorage.loadSettings()).rejects.toThrow('Could not read settings storage');
+    const recovery = UserStorage.loadSettingsWithRetry();
+    await save();
+    expect(local.lastSet).toEqual({});
+    expect(local.records).toEqual(original);
+
+    local.failGet = false;
+    await jest.advanceTimersByTimeAsync(1000);
+    await recovery;
+    expect(UserStorage.settings).toMatchObject(original);
+});
+
+test('theme colors survive an imported backup, save, reload and export across theme scopes', async () => {
+    const backup = {
+        theme: {darkSchemeBackgroundColor: '#abc', scrollbarColor: '', selectionColor: 'auto'},
+        presets: [{id: 'palette', name: 'Palette', urls: ['preset.example.test'], theme: {
+            contrast: 137,
+            darkSchemeBackgroundColor: '#abc',
+            lightSchemeTextColor: '#abcd',
+            darkSchemeTextColor: 'rgb(1px 2px 3px)',
+        }}],
+        customThemes: [{url: ['custom.example.test'], theme: {
+            darkSchemeBackgroundColor: '#abc',
+            lightSchemeTextColor: 'rgba(12, 34, 56, 0.5)',
+            scrollbarColor: 'hsl(420deg 100% 50%)',
+        }}],
+    };
+    const {settings, errors, warnings} = readSettingsBackup(JSON.stringify(backup));
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual(['Reset invalid color in "darkSchemeTextColor"']);
+    await UserStorage.loadSettings();
+    UserStorage.set(settings);
+    await save();
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    const exported = JSON.parse(writeSettingsBackup(UserStorage.settings));
+    expect(exported).toMatchObject({
+        theme: {darkSchemeBackgroundColor: '#aabbcc', scrollbarColor: '', selectionColor: 'auto'},
+        presets: [{id: 'palette', name: 'Palette', urls: ['preset.example.test'], theme: {
+            contrast: 137,
+            darkSchemeBackgroundColor: '#aabbcc',
+            lightSchemeTextColor: '#aabbccdd',
+            darkSchemeTextColor: DEFAULT_THEME.darkSchemeTextColor,
+        }}],
+        customThemes: [{url: ['custom.example.test'], theme: {
+            darkSchemeBackgroundColor: '#aabbcc',
+            lightSchemeTextColor: '#0c223880',
+            scrollbarColor: '#ffff00',
+        }}],
+    });
+});
+
+test('an unassigned named preset survives a fresh settings load and export', async () => {
+    await UserStorage.loadSettings();
+    const preset = {id: 'preserved', name: 'Theme fixture', urls: [], theme: {...DEFAULT_THEME, contrast: 137}};
+    UserStorage.set({presets: [preset]});
+    await save();
+
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings.presets).toEqual([preset]);
+    expect(JSON.parse(writeSettingsBackup(UserStorage.settings)).presets).toEqual([preset]);
+});
+
+
+function legacySiteLists() {
+    return {
+        schemeVersion: 1,
+        siteList: {__meta_split_count: 2},
+        siteList_0: '["legacy-excluded-one.',
+        siteList_1: 'example.test","legacy-excluded-two.example.test"]',
+        siteListEnabled: {__meta_split_count: 2},
+        siteListEnabled_0: '["legacy-included.',
+        siteListEnabled_1: 'example.test"]',
+        applyToListedOnly: false,
+        siteList_00: 'unrelated lookalike',
+        worker_fixture: 'unrelated local record',
+    };
+}
+
+test('a missing pre-v2 fragment lets healthy settings load and defers retiring the legacy lists', async () => {
+    const original = legacySiteLists();
+    Object.assign(local.records, original, {enabled: false});
+    delete local.records.siteListEnabled_1;
+    const excluded = ['legacy-excluded-one.example.test', 'legacy-excluded-two.example.test'];
+
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({enabled: false, disabledFor: excluded});
+    expect(local.records.siteListEnabled).toEqual(original.siteListEnabled);
+    UserStorage.set({theme: {...UserStorage.settings.theme, contrast: 131}});
+    await save();
+    expect(local.lastSet).not.toHaveProperty('enabledFor');
+    expect(local.records).toMatchObject({
+        schemeVersion: 1, siteList: original.siteList, siteListEnabled: original.siteListEnabled, siteListEnabled_0: original.siteListEnabled_0,
+    });
+
+    Reflect.deleteProperty(UserStorage, 'settings');
+    local.records.siteListEnabled_1 = original.siteListEnabled_1;
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({
+        schemeVersion: 2, enabled: false, enabledFor: ['legacy-included.example.test'], disabledFor: excluded, theme: {contrast: 131},
+    });
 });

@@ -249,7 +249,7 @@ export class Extension {
         await Promise.all([
             ConfigManager.load({local: true}),
             Extension.MV3syncSystemColorStateManager(null),
-            UserStorage.loadSettings(),
+            UserStorage.loadSettingsWithRetry(),
         ]);
 
         if (UserStorage.settings.enableContextMenus && !Extension.registeredContextMenus) {

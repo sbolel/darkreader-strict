@@ -43,6 +43,11 @@ export function canInjectScript(url: string | null | undefined): boolean {
 
 type StorageRecord = Record<string, any>;
 
+interface LocalStorageRead {
+    present: Set<string>;
+    unreadable: Set<string>;
+}
+
 // Older WebExtension implementations do not expose all sync quota constants.
 const MAX_SYNC_ITEMS = 512;
 const MAX_SYNC_BYTES = 102400;
@@ -51,11 +56,13 @@ const encoder = new TextEncoder();
 const generationID = /^[a-f0-9]{32}$/;
 
 function chunkCount(value: unknown): number {
-    if (value == null || typeof value !== 'object' || !('__meta_split_count' in value) ||
-        Object.keys(value).some((key) => key !== '__meta_split_count' && key !== '__meta_split_id')) {
+    if (value == null || typeof value !== 'object' || !('__meta_split_count' in value || '__meta_split_id' in value)) {
         return 0;
     }
-    const count = value.__meta_split_count;
+    if (Object.keys(value).some((key) => key !== '__meta_split_count' && key !== '__meta_split_id')) {
+        throw new Error('Invalid settings fragment metadata');
+    }
+    const count = '__meta_split_count' in value ? value.__meta_split_count : undefined;
     const limit = Math.min(MAX_SYNC_ITEMS, chrome.storage.sync.MAX_ITEMS || MAX_SYNC_ITEMS);
     if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count >= limit) {
         throw new Error('Invalid settings fragment count');
@@ -95,45 +102,78 @@ function recordFragments(key: string, record: StorageRecord): string[] {
     return count ? fragmentNames(fragmentPrefix(key, record), count) : [];
 }
 
-async function readStoredValues<T extends StorageRecord>(area: chrome.storage.StorageArea, defaults: T): Promise<T> {
+function getStoredFragments(keys: string[], records: StorageRecord, recover: boolean): Map<string, string[] | null> {
+    const fields = new Map<string, string[] | null>();
+    let count = 0;
+    for (const key of keys) {
+        try {
+            const fragments = recordFragments(key, records[key]);
+            count += fragments.length;
+            if (!recover && count >= MAX_SYNC_ITEMS) {
+                throw new Error('Too many settings fragments');
+            }
+            fields.set(key, fragments);
+        } catch (error) {
+            if (!recover) {
+                throw error;
+            }
+            fields.set(key, null);
+        }
+    }
+    return fields;
+}
+
+function decodeStoredField(records: StorageRecord, key: string, fragments: string[] | null): any {
+    if (fragments == null) {
+        throw new Error('Invalid settings fragment metadata');
+    }
+    if (fragments.length === 0) {
+        return records[key];
+    }
+    let encoded = '';
+    for (const name of fragments) {
+        const part = records[name];
+        if (typeof part !== 'string' || part.length > SYNC_ITEM_BYTES || encoded.length + part.length > MAX_SYNC_BYTES) {
+            throw new Error('Invalid settings fragment');
+        }
+        encoded += part;
+    }
+    if (encoder.encode(encoded).length > MAX_SYNC_BYTES) {
+        throw new Error('Settings fragments exceed storage quota');
+    }
+    return JSON.parse(encoded);
+}
+
+async function readStoredValues<T extends StorageRecord>(area: chrome.storage.StorageArea, defaults: T, local?: LocalStorageRead): Promise<T> {
     const keys = Object.keys(defaults);
     let records = await getItems(area, keys);
+    let fields = getStoredFragments(keys, records, local != null);
     let requested = new Set<string>();
     // Read roots and their fragments in the same snapshot. If the generation
     // changed during the first read, request its new fragments once more.
     for (let attempt = 0; attempt < 2; attempt++) {
-        const fragments = keys.flatMap((key) => recordFragments(key, records[key]));
-        if (fragments.length >= MAX_SYNC_ITEMS) {
-            throw new Error('Too many settings fragments');
-        }
+        const fragments = [...fields.values()].flatMap((names) => names ?? []);
         if (fragments.every((name) => requested.has(name))) {
             break;
         }
         requested = new Set(fragments);
         records = await getItems(area, [...keys, ...fragments]);
+        fields = getStoredFragments(keys, records, local != null);
     }
     const values = {...defaults};
     for (const key of keys as Array<keyof T & string>) {
         if (!Object.prototype.hasOwnProperty.call(records, key)) {
             continue;
         }
-        const fragments = recordFragments(key, records[key]);
-        if (fragments.length === 0) {
-            values[key] = records[key];
-            continue;
-        }
-        let encoded = '';
-        for (const name of fragments) {
-            const part = records[name];
-            if (typeof part !== 'string' || part.length > SYNC_ITEM_BYTES || encoded.length + part.length > MAX_SYNC_BYTES) {
-                throw new Error('Invalid settings fragment');
+        try {
+            values[key] = decodeStoredField(records, key, fields.get(key)!);
+            local?.present.add(key);
+        } catch (error) {
+            if (!local) {
+                throw error;
             }
-            encoded += part;
+            local.unreadable.add(key);
         }
-        if (encoder.encode(encoded).length > MAX_SYNC_BYTES) {
-            throw new Error('Settings fragments exceed storage quota');
-        }
-        values[key] = JSON.parse(encoded);
     }
     return values;
 }
@@ -147,10 +187,16 @@ export async function readSyncStorage<T extends StorageRecord>(defaults: T): Pro
     }
 }
 
+export async function readLocalSettings<T extends StorageRecord>(defaults: T): Promise<LocalStorageRead & {values: T}> {
+    // Local fallback could retain sync-encoded settings from different saves.
+    const local = {present: new Set<string>(), unreadable: new Set<string>()};
+    const values = await readStoredValues(chrome.storage.local, defaults, local);
+    return {values, ...local};
+}
+
 export async function readLocalStorage<T extends StorageRecord>(defaults: T): Promise<T> {
     try {
-        // Earlier versions sometimes persisted sync-encoded settings during local fallback.
-        return await readStoredValues(chrome.storage.local, defaults);
+        return (await readLocalSettings(defaults)).values;
     } catch {
         console.error('Could not read local settings');
         return {...defaults};
