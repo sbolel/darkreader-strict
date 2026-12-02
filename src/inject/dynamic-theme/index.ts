@@ -9,6 +9,7 @@ import {throttle} from '../../utils/throttle';
 import {generateUID} from '../../utils/uid';
 import {parsedURLCache} from '../../utils/url';
 import {setDocumentVisibilityListener, documentIsVisible, removeDocumentVisibilityListener} from '../../utils/visibility';
+import {isDocumentAllowed} from '../document-policy';
 import {removeNode, watchForNodePosition, iterateShadowHosts, isDOMReady, removeDOMReadyListener, cleanReadyStateCompleteListeners, addDOMReadyListener, setIsDOMReady} from '../utils/dom';
 import {logInfo, logWarn} from '../utils/log';
 
@@ -312,13 +313,10 @@ function createStaticStyleOverrides() {
     registerVariablesSheet(variableSheet);
     staticStyleInjector.inject('root-vars', '', 'beginning');
 
-    const enableStyleSheetsProxy = !(fixes && fixes.disableStyleSheetsProxy);
-    const enableCustomElementRegistryProxy = !(fixes && fixes.disableCustomElementRegistryProxy);
-    document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
-    if (__CHROMIUM_MV3__) {
-        // Notify the dedicated injector of the data.
-        document.dispatchEvent(new CustomEvent('__darkreader__stylesheetProxy__arg', {detail: {enableStyleSheetsProxy, enableCustomElementRegistryProxy}}));
-    } else {
+    if (!__CHROMIUM_MV3__) {
+        const enableStyleSheetsProxy = !(fixes && fixes.disableStyleSheetsProxy);
+        const enableCustomElementRegistryProxy = !(fixes && fixes.disableCustomElementRegistryProxy);
+        document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
         const proxyScript = createOrUpdateScript('darkreader--proxy');
         proxyScript.append(`(${injectProxy})(${enableStyleSheetsProxy}, ${enableCustomElementRegistryProxy})`);
         document.head.insertBefore(proxyScript, document.head.querySelector('.darkreader')?.nextSibling ?? document.head.firstElementChild);
@@ -329,6 +327,7 @@ function createStaticStyleOverrides() {
 }
 
 const shadowRootsWithOverrides = new Set<ShadowRoot>();
+const shadowStyleRepairObservers = new Map<ShadowRoot, MutationObserver>();
 
 function createShadowStaticStyleOverridesInner(root: ShadowRoot) {
     const inlineStyle = createOrUpdateStyle('darkreader--inline', root);
@@ -345,9 +344,11 @@ function createShadowStaticStyleOverridesInner(root: ShadowRoot) {
 }
 
 function delayedCreateShadowStaticStyleOverrides(root: ShadowRoot): void {
+    shadowStyleRepairObservers.get(root)?.disconnect();
     const observer = new MutationObserver((mutations, observer) => {
         // Disconnect observer immediately before making any other changes
         observer.disconnect();
+        shadowStyleRepairObservers.delete(root);
 
         // Do not make any changes unless Dark Reader's fixes have been removed
         for (const {type, removedNodes} of mutations) {
@@ -362,6 +363,7 @@ function delayedCreateShadowStaticStyleOverrides(root: ShadowRoot): void {
         }
     });
     observer.observe(root, {childList: true});
+    shadowStyleRepairObservers.set(root, observer);
 }
 
 function createShadowStaticStyleOverrides(root: ShadowRoot) {
@@ -679,7 +681,9 @@ function interceptOldScript({success, failure}: {success: () => void; failure: (
 function disableConflictingPlugins() {
     if (document.documentElement.hasAttribute('data-wp-dark-mode-preset')) {
         const disableWPDarkMode = () => {
-            document.dispatchEvent(new CustomEvent('__darkreader__disableConflictingPlugins'));
+            if (!__CHROMIUM_MV3__) {
+                document.dispatchEvent(new CustomEvent('__darkreader__disableConflictingPlugins'));
+            }
             document.documentElement.classList.remove('wp-dark-mode-active');
             document.documentElement.removeAttribute('data-wp-dark-mode-active');
         };
@@ -696,6 +700,7 @@ function disableConflictingPlugins() {
             attributes: true,
             attributeFilter: ['class', 'data-wp-dark-mode-active'],
         });
+        cleaners.push(() => observer.disconnect());
     }
 }
 
@@ -867,6 +872,9 @@ export function createOrUpdateDynamicThemeInternal(themeConfig: Theme, dynamicTh
 
     const ready = () => {
         const success = () => {
+            if (__CHROMIUM_MV3__ && !isDocumentAllowed()) {
+                return;
+            }
             disableConflictingPlugins();
             document.documentElement.setAttribute('data-darkreader-mode', 'dynamic');
             document.documentElement.setAttribute('data-darkreader-scheme', theme!.mode ? 'dark' : 'dimmed');
@@ -1022,11 +1030,14 @@ export function removeDynamicTheme(): void {
         restoreMetaThemeColor();
         selectors.forEach((selector) => removeNode(document.head.querySelector(selector)));
         staticStyleMap = new WeakMap();
-        removeProxy();
+        if (!__CHROMIUM_MV3__) {
+            removeProxy();
+        }
     }
     shadowRootsWithOverrides.forEach((root) => {
         removeNode(root.querySelector('.darkreader--inline'));
         removeNode(root.querySelector('.darkreader--override'));
+        removeNode(root.querySelector('.darkreader--invert'));
     });
     shadowRootsWithOverrides.clear();
     forEach(styleManagers.keys(), (el) => removeManager(el));
@@ -1050,6 +1061,8 @@ export function removeDynamicTheme(): void {
 }
 
 export function cleanDynamicThemeCache(): void {
+    shadowStyleRepairObservers.forEach((observer) => observer.disconnect());
+    shadowStyleRepairObservers.clear();
     variablesStore.clear();
     parsedURLCache.clear();
     cleanFilterSelectors();

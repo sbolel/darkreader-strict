@@ -1,5 +1,6 @@
 import {canInjectScript} from '../background/utils/extension-api';
 import type {MessageBGtoCS, MessageCStoBG, MessageUItoBG} from '../definitions';
+import {isDocumentAllowed} from '../inject/document-policy';
 import {MessageTypeCStoBG, MessageTypeBGtoCS, MessageTypeUItoBG} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 import {StateManager} from '../utils/state-manager';
@@ -8,14 +9,12 @@ import {getURLHostOrProtocol} from '../utils/url';
 import IconManager from './icon-manager';
 
 import {makeFirefoxHappy} from './make-firefox-happy';
-import {ASSERT, logInfo, logWarn} from './utils/log';
-import type {FileLoader} from './utils/network';
-import {createFileLoader} from './utils/network';
+import {ASSERT, logWarn} from './utils/log';
+import {isAllowedContentSender, isRestrictedSensitiveUrl} from './security/url-policy';
 import {isPanel} from './utils/tab';
 
 declare const __CHROMIUM_MV2__: boolean;
 declare const __CHROMIUM_MV3__: boolean;
-declare const __THUNDERBIRD__: boolean;
 
 interface TabManagerOptions {
     getConnectionMessage: (tabURl: string, url: string, isTopFrame: boolean, topFrameHasDarkTheme?: boolean) => Promise<MessageBGtoCS>;
@@ -53,10 +52,6 @@ enum DocumentState {
     DISCARDED = 5
 }
 
-const stateIndependentMessages: Array<MessageTypeCStoBG | MessageTypeUItoBG> = [
-    MessageTypeCStoBG.FETCH,
-];
-
 /**
  * Note: On Chromium builds, we use documentId if it is available.
  * We avoid messaging using frameId entirely since when document is pre-rendered, it gets a temporary frameId
@@ -65,7 +60,6 @@ const stateIndependentMessages: Array<MessageTypeCStoBG | MessageTypeUItoBG> = [
 export default class TabManager {
     private static tabs: TabManagerState['tabs'];
     private static stateManager: StateManager<TabManagerState>;
-    private static fileLoader: FileLoader | null = null;
     private static onColorSchemeChange: TabManagerOptions['onColorSchemeChange'];
     private static getTabMessage: TabManagerOptions['getTabMessage'];
     private static waitUntilReady: TabManagerOptions['waitUntilReady'];
@@ -85,7 +79,52 @@ export default class TabManager {
                 return false;
             }
 
-            if (!stateIndependentMessages.includes(message.type) && !TabManager.ready) {
+            if (__CHROMIUM_MV3__ && message.type === MessageTypeCStoBG.REQUEST_INJECTION) {
+                if (isAllowedContentSender(sender) && sender.documentId) {
+                    const target = {tabId: sender.tab!.id!, documentIds: [sender.documentId]};
+                    const files = ['inject/index.js'];
+                    if (sender.frameId === 0) {
+                        files.push('inject/color-scheme-watcher.js');
+                    }
+                    TabManager.waitUntilReady().then(() => chrome.scripting.executeScript({
+                        target,
+                        world: 'ISOLATED',
+                        injectImmediately: true,
+                        func: isDocumentAllowed,
+                    })).then(([decision]) => {
+                        if (decision?.result === true) {
+                            return chrome.scripting.executeScript({target, world: 'ISOLATED', injectImmediately: true, files})
+                                .then(() => true);
+                        }
+                        return false;
+                    }).then(sendResponse, (err) => {
+                        logWarn('Document injection failed', err);
+                        sendResponse(false);
+                    });
+                    return true;
+                }
+                return false;
+            }
+            if (__CHROMIUM_MV3__ && (message.type === MessageTypeCStoBG.DOCUMENT_CONNECT ||
+                message.type === MessageTypeCStoBG.DOCUMENT_RESUME) && !isAllowedContentSender(sender)) {
+                sendResponse('unsupportedSender');
+                return false;
+            }
+
+            if (message.type === MessageTypeCStoBG.FETCH) {
+                // Older content scripts expect a reply addressed to the requesting document.
+                // Chrome cannot guarantee a public peer for a fetch to a hostname.
+                if (isAllowedContentSender(sender) && sender.frameId != null && (!__CHROMIUM_MV3__ || sender.documentId)) {
+                    TabManager.sendDocumentMessage(sender.tab!.id!, sender.documentId!, {
+                        type: MessageTypeBGtoCS.FETCH_RESPONSE,
+                        id: message.id,
+                        error: 'Background stylesheet requests are disabled',
+                    }, sender.frameId);
+                }
+                return false;
+            }
+
+            if (!TabManager.ready) {
                 TabManager.waitUntilReady().then(() => {
                     TabManager.ready = true;
                     onMessage(message, sender, sendResponse);
@@ -234,38 +273,6 @@ export default class TabManager {
                     break;
                 }
 
-                case MessageTypeCStoBG.FETCH: {
-                    // Using custom response due to Chrome and Firefox incompatibility
-                    // Sometimes fetch error behaves like synchronous and sends `undefined`
-                    const id = message.id;
-                    // We do not need to use scriptId here since every request has a unique id already
-                    const sendResponse = (response: Partial<MessageBGtoCS>) => {
-                        TabManager.sendDocumentMessage(sender.tab!.id!, sender.documentId!, {type: MessageTypeBGtoCS.FETCH_RESPONSE, id, ...response}, sender.frameId!);
-                    };
-
-                    if (__THUNDERBIRD__) {
-                        // In thunderbird some CSS is loaded on a chrome:// URL.
-                        // Thunderbird restricted Add-ons to load those URL's.
-                        if ((message.data.url as string).startsWith('chrome://')) {
-                            sendResponse({data: null});
-                            return false;
-                        }
-                    }
-                    const {url, responseType, mimeType, origin} = message.data;
-                    if (!TabManager.fileLoader) {
-                        TabManager.fileLoader = createFileLoader();
-                    }
-                    TabManager.fileLoader.get({url, responseType, mimeType, origin}).then((response) => {
-                        if (response.error) {
-                            const err = response.error;
-                            sendResponse({error: err?.message ?? err});
-                        } else {
-                            sendResponse({data: response.data});
-                        }
-                    });
-                    return true;
-                }
-
                 case MessageTypeUItoBG.COLOR_SCHEME_CHANGE:
                     // fallthrough
                 case MessageTypeCStoBG.COLOR_SCHEME_CHANGE:
@@ -281,6 +288,20 @@ export default class TabManager {
 
         chrome.runtime.onMessage.addListener(onMessage);
 
+        if (__CHROMIUM_MV3__) {
+            chrome.tabs.onUpdated.addListener(async (tabId, change) => {
+                if (!change.url || !isRestrictedSensitiveUrl(change.url)) {
+                    return;
+                }
+                await TabManager.stateManager.loadState();
+                for (const [frame, info] of Object.entries(TabManager.tabs[tabId] || {})) {
+                    TabManager.sendDocumentMessage(tabId, info.documentId!, {
+                        type: MessageTypeBGtoCS.UNSUPPORTED_SENDER,
+                        scriptId: info.scriptId,
+                    }, Number(frame));
+                }
+            });
+        }
         chrome.tabs.onRemoved.addListener(async (tabId) => TabManager.removeFrame(tabId, 0));
     }
 
@@ -406,27 +427,7 @@ export default class TabManager {
             try {
                 return (await chrome.tabs.get(tab.id!)).url || 'about:blank';
             } catch (e) {
-                try {
-                    return (await chrome.scripting.executeScript({
-                        target: {
-                            tabId: tab.id!,
-                            frameIds: [0],
-                        },
-                        world: 'MAIN',
-                        injectImmediately: true,
-                        func: () => window.location.href,
-                    }))[0].result || 'about:blank';
-                } catch (e) {
-                    const errMessage = String(e);
-                    if (
-                        errMessage.includes('chrome://') ||
-                        errMessage.includes('chrome-extension://') ||
-                        errMessage.includes('gallery')
-                    ) {
-                        return 'chrome://protected';
-                    }
-                    return 'about:blank';
-                }
+                return 'about:blank';
             }
         }
         // It can happen in cases whereby the tab.url is empty.
@@ -438,25 +439,15 @@ export default class TabManager {
 
     static async updateContentScript(options: {runOnProtectedPages: boolean}): Promise<void> {
         (await queryTabs({discarded: false}))
-            .filter((tab) => __CHROMIUM_MV3__ || options.runOnProtectedPages || canInjectScript(tab.url))
+            .filter((tab) => options.runOnProtectedPages || canInjectScript(tab.url))
             .filter((tab) => !TabManager.tabs[tab.id!])
             .forEach((tab) => {
-                if (__CHROMIUM_MV3__) {
-                    chrome.scripting.executeScript({
-                        target: {
-                            tabId: tab.id!,
-                            allFrames: true,
-                        },
-                        files: ['/inject/index.js'],
-                    }, () => logInfo('Could not update content script in tab', tab, chrome.runtime.lastError));
-                } else {
-                    chrome.tabs.executeScript(tab.id!, {
-                        runAt: 'document_start',
-                        file: '/inject/index.js',
-                        allFrames: true,
-                        matchAboutBlank: true,
-                    });
-                }
+                chrome.tabs.executeScript(tab.id!, {
+                    runAt: 'document_start',
+                    file: '/inject/index.js',
+                    allFrames: true,
+                    matchAboutBlank: true,
+                });
             });
     }
 

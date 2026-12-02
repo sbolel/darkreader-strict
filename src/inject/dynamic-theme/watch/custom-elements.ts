@@ -2,6 +2,7 @@ import {forEach} from '../../../utils/array';
 import {isDefinedSelectorSupported} from '../../../utils/platform';
 import {ASSERT} from '../../utils/log';
 
+declare const __CHROMIUM_MV3__: boolean;
 // Set of lower-case custom element names which were already defined
 const definedCustomElements = new Set<string>();
 const undefinedGroups = new Map<string, Set<Element>>();
@@ -28,7 +29,7 @@ export function recordUndefinedElement(element: Element): void {
     if (!undefinedGroups.has(tag)) {
         undefinedGroups.set(tag, new Set());
         customElementsWhenDefined(tag).then(() => {
-            if (elementsDefinitionCallback) {
+            if (elementsDefinitionCallback && undefinedGroups.has(tag)) {
                 const elements = undefinedGroups.get(tag);
                 ASSERT('recordUndefinedElement() undefined groups should not be empty', elements);
                 undefinedGroups.delete(tag);
@@ -47,23 +48,27 @@ export function collectUndefinedElements(root: ParentNode): void {
 }
 
 let canOptimizeUsingProxy = false;
-document.addEventListener('__darkreader__inlineScriptsAllowed', () => {
-    canOptimizeUsingProxy = true;
-}, {once: true, passive: true});
+if (!__CHROMIUM_MV3__) {
+    document.addEventListener('__darkreader__inlineScriptsAllowed', () => {
+        canOptimizeUsingProxy = true;
+    }, {once: true, passive: true});
+}
 
 const unhandledShadowHosts = new Set<Element>();
 
-document.addEventListener('__darkreader__shadowDomAttaching', ((e: CustomEvent) => {
-    const host = (e.target as HTMLElement);
-    if (unhandledShadowHosts.size === 0) {
-        queueMicrotask(() => {
-            const hosts = [...unhandledShadowHosts].filter((el) => el.shadowRoot);
-            elementsDefinitionCallback?.(hosts);
-            unhandledShadowHosts.clear();
-        });
-    }
-    unhandledShadowHosts.add(host);
-}) as EventListener);
+if (!__CHROMIUM_MV3__) {
+    document.addEventListener('__darkreader__shadowDomAttaching', ((e: CustomEvent) => {
+        const host = (e.target as HTMLElement);
+        if (unhandledShadowHosts.size === 0) {
+            queueMicrotask(() => {
+                const hosts = [...unhandledShadowHosts].filter((el) => el.shadowRoot);
+                elementsDefinitionCallback?.(hosts);
+                unhandledShadowHosts.clear();
+            });
+        }
+        unhandledShadowHosts.add(host);
+    }) as EventListener);
+}
 
 const resolvers = new Map<string, Array<() => void>>();
 
@@ -89,9 +94,9 @@ async function customElementsWhenDefined(tag: string): Promise<void> {
     return new Promise<void>((resolve) => {
         // `customElements.whenDefined` is not available in extensions
         // https://bugs.chromium.org/p/chromium/issues/detail?id=390807
-        if (window.customElements && typeof customElements.whenDefined === 'function') {
+        if (!__CHROMIUM_MV3__ && window.customElements && typeof customElements.whenDefined === 'function') {
             customElements.whenDefined(tag).then(() => resolve());
-        } else if (canOptimizeUsingProxy) {
+        } else if (!__CHROMIUM_MV3__ && canOptimizeUsingProxy) {
             if (resolvers.has(tag)) {
                 resolvers.get(tag)!.push(resolve);
             } else {
@@ -122,5 +127,7 @@ export function watchWhenCustomElementsDefined(callback: (elements: Element[]) =
 export function unsubscribeFromDefineCustomElements(): void {
     elementsDefinitionCallback = null;
     undefinedGroups.clear();
-    document.removeEventListener('__darkreader__isDefined', handleIsDefined as EventListener);
+    if (!__CHROMIUM_MV3__) {
+        document.removeEventListener('__darkreader__isDefined', handleIsDefined as EventListener);
+    }
 }

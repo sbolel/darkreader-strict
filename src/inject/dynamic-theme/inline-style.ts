@@ -10,11 +10,16 @@ import {logWarn} from '../utils/log';
 
 import {iterateCSSDeclarations} from './css-rules';
 import {getImageDetails} from './image';
+import {MAX_IMAGE_BYTES, toImageDataURL} from './image-data';
 import {getModifiableCSSDeclaration} from './modify-css';
 import type {CSSVariableModifier, ModifiedVarDeclaration} from './variables';
 import {variablesStore} from './variables';
 
+declare const __CHROMIUM_MV3__: boolean;
 declare const __PLUS__: boolean;
+
+// Strict styles inline SVG elements directly. A live DOM subtree has no input byte limit.
+const analyzeDOMLogosAsImages = !__CHROMIUM_MV3__ || __PLUS__;
 
 interface Overrides {
     [cssProp: string]: {
@@ -140,11 +145,11 @@ export function getInlineOverrideStyle(): string {
             `  ${cssProp}: var(${customProp}) !important;`,
             '}',
         ].join('\n');
-    }).concat([
+    }).concat(analyzeDOMLogosAsImages ? [
         '[data-darkreader-inline-invert] {',
         '    filter: invert(100%) hue-rotate(180deg);',
         '}',
-    ]).join('\n');
+    ] : []).join('\n');
 }
 
 function getInlineStyleElements(root: Node) {
@@ -159,7 +164,7 @@ function getInlineStyleElements(root: Node) {
 }
 
 const treeObservers = new Map<Node, {disconnect(): void}>();
-const attrObservers = new Map<Node, MutationObserver>();
+const stopAttrObservers = new Map<Node, () => void>();
 
 let asyncCancelled = true;
 
@@ -184,7 +189,7 @@ function deepWatchForInlineStyles(
 ): void {
     if (treeObservers.has(root)) {
         treeObservers.get(root)!.disconnect();
-        attrObservers.get(root)!.disconnect();
+        stopAttrObservers.get(root)!();
     }
 
     const discoveredNodes = new WeakSet<Node>();
@@ -273,19 +278,28 @@ function deepWatchForInlineStyles(
         attributeFilter: INLINE_STYLE_ATTRS.concat(overridesList.map(({dataAttr}) => dataAttr)),
         subtree: true,
     });
-    attrObservers.set(root, attrObserver);
+    stopAttrObservers.set(root, () => {
+        attrObserver.disconnect();
+        handleAttributeMutations.cancel();
+        if (timeoutId != null) {
+            clearTimeout(timeoutId);
+        }
+        cache = [];
+    });
 }
 
 export function stopWatchingForInlineStyles(): void {
     asyncCancelled = true;
     treeObservers.forEach((o) => o.disconnect());
-    attrObservers.forEach((o) => o.disconnect());
+    stopAttrObservers.forEach((stop) => stop());
     treeObservers.clear();
-    attrObservers.clear();
+    stopAttrObservers.clear();
     inlineStringValueCache.clear();
     inlineStyleCache = new WeakMap();
-    svgInversionCache = new WeakSet();
-    svgAnalysisConditionCache = new WeakMap();
+    if (analyzeDOMLogosAsImages) {
+        svgInversionCache = new WeakSet();
+        svgAnalysisConditionCache = new WeakMap();
+    }
     resetInlineStyleLoopDetection();
 }
 
@@ -487,16 +501,15 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
             mod.onTypeChange.addListener(setProps);
         }
 
-        function setAsyncValue(promise: Promise<string | null>, sourceValue: string) {
+        function setAsyncValue(promise: Promise<string | null>) {
             promise.then((value) => {
+                if (isAsyncCancelled()) {
+                    return;
+                }
                 if (value && targetCSSProp === 'background' && value.startsWith('var(--darkreader-bg--')) {
                     setStaticValue(value);
                 }
                 if (value && targetCSSProp === 'background-image') {
-                    if ((element === document.documentElement || element === document.body) && value === sourceValue) {
-                        // Remove big bright backgrounds from root or body
-                        value = 'none';
-                    }
                     setStaticValue(value);
                 }
                 inlineStyleCache.set(element, getInlineStyleCacheKey(element, theme));
@@ -511,7 +524,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
             }
             inlineStringValueCache.get(modifierCSSProp)!.set(cssVal, value);
         } else if (value instanceof Promise) {
-            setAsyncValue(value, cssVal);
+            setAsyncValue(value);
         } else if (typeof value === 'object') {
             setVarDeclaration(value);
         }
@@ -527,18 +540,32 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
     }
 
     const isSVGElement = element instanceof SVGElement;
-    const svg = isSVGElement ? element.ownerSVGElement ?? (element instanceof SVGSVGElement ? element : null) : null;
-    if (isSVGElement && theme.mode === 1 && svg) {
+    const svg = analyzeDOMLogosAsImages && isSVGElement ? element.ownerSVGElement ?? (element instanceof SVGSVGElement ? element : null) : null;
+    if (svg && theme.mode === 1) {
         if (svgInversionCache.has(svg)) {
             return;
         }
         if (shouldAnalyzeSVGAsImage(svg)) {
             svgInversionCache.add(svg);
             const analyzeSVGAsImage = () => {
+                if (!svgInversionCache.has(svg)) {
+                    return;
+                }
                 let svgString = svg.outerHTML;
+                if (svgString.length > MAX_IMAGE_BYTES) {
+                    return;
+                }
                 svgString = svgString.replaceAll('<style class="darkreader darkreader--sync" media="screen"></style>', '');
-                const dataURL = `data:image/svg+xml;base64,${btoa(svgString)}`;
+                const bytes = new Uint8Array(Math.min(MAX_IMAGE_BYTES, svgString.length * 3));
+                const {read, written} = new TextEncoder().encodeInto(svgString, bytes);
+                if (read !== svgString.length) {
+                    return;
+                }
+                const dataURL = toImageDataURL('image/svg+xml', bytes.subarray(0, written));
                 getImageDetails(dataURL).then((details) => {
+                    if (!svgInversionCache.has(svg)) {
+                        return;
+                    }
                     if (
                         (details.isDark && details.isTransparent) ||
                         (details.isLarge && details.isLight && !details.isTransparent)
@@ -547,7 +574,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
                     } else {
                         svg.removeAttribute('data-darkreader-inline-invert');
                     }
-                });
+                }).catch((err) => logWarn(err));
             };
             analyzeSVGAsImage();
             if (!isDOMReady()) {

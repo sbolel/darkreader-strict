@@ -227,12 +227,12 @@ it('URL is enabled', () => {
         'https://upload.wikimedia.org/wikipedia/commons/5/56/ExtIPA_chart_(2015).pdf'
     )).toBe(true);
 
-    // IPV6 Testing
+    // IP literals stay excluded even when site settings would otherwise allow them.
     expect(isURLEnabled(
         'https://[::1]:1337',
         fillUserSettings({disabledFor: ['google.com'], enabledFor: [], enabledByDefault: true}),
         {isProtected: false, isInDarkList: false},
-    )).toBe(true);
+    )).toBe(false);
     expect(isURLEnabled(
         'https://[::1]:8080',
         fillUserSettings({disabledFor: ['[::1]:8080'], enabledFor: [], enabledByDefault: true}),
@@ -247,7 +247,7 @@ it('URL is enabled', () => {
         'https://[::1]:8080',
         fillUserSettings({disabledFor: ['[::1]:8081'], enabledFor: [], enabledByDefault: true}),
         {isProtected: false, isInDarkList: false},
-    )).toEqual(true);
+    )).toEqual(false);
     expect(isURLEnabled(
         'https://[::1]:17',
         fillUserSettings({disabledFor: ['[::1]'], enabledFor: [], enabledByDefault: false}),
@@ -257,12 +257,12 @@ it('URL is enabled', () => {
         'https://[2001:4860:4860::8888]',
         fillUserSettings({disabledFor: [], enabledFor: ['[2001:4860:4860::8888]'], enabledByDefault: false}),
         {isProtected: false, isInDarkList: false},
-    )).toEqual(true);
+    )).toEqual(false);
     expect(isURLEnabled(
         'https://[2001:4860:4860::8844]',
         fillUserSettings({disabledFor: [], enabledFor: ['[2001:4860:4860::8844]'], enabledByDefault: false}),
         {isProtected: false, isInDarkList: true},
-    )).toEqual(true);
+    )).toEqual(false);
     expect(isURLEnabled(
         'https://[2001:4860:4860::8844]',
         fillUserSettings({disabledFor: [], enabledFor: [], enabledByDefault: false}),

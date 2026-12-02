@@ -1,6 +1,12 @@
+import {getLocalMessage} from '../utils/locales';
 import {isMobile} from '../utils/platform';
+import {isRestrictedForTheming} from '../utils/sensitive-url';
 
 declare const __CHROMIUM_MV3__: boolean;
+
+export function getProtectedPageMessage(url: string): string {
+    return isRestrictedForTheming(url) ? 'Excluded by Dark Reader’s safety rules' : getLocalMessage('page_protected');
+}
 
 export function classes(...args: Array<string | {[cls: string]: boolean}>): string {
     const classes: string[] = [];
@@ -122,24 +128,7 @@ export function createSwipeHandler(startHandler: StartSwipeHandler): (e: MouseEv
 }
 
 export async function getFontList(): Promise<string[]> {
-    return new Promise<string[]>((resolve) => {
-        if (!chrome.fontSettings) {
-            // Todo: Remove it as soon as Firefox and Edge get support.
-            resolve([
-                'serif',
-                'sans-serif',
-                'monospace',
-                'cursive',
-                'fantasy',
-                'system-ui',
-            ]);
-            return;
-        }
-        chrome.fontSettings.getFontList((list) => {
-            const fonts = list.map((f) => f.fontId);
-            resolve(fonts);
-        });
-    });
+    return ['system-ui', 'sans-serif', 'serif', 'monospace', 'cursive', 'fantasy', 'Arial', 'Georgia', 'Verdana', 'Times New Roman', 'Courier New'];
 }
 
 type ExtensionPage = 'devtools' | 'options' | 'stylesheet-editor';

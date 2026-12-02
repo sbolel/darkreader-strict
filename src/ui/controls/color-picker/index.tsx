@@ -1,7 +1,7 @@
 import {m} from 'malevic';
 import {getContext} from 'malevic/dom';
 
-import {parseColorWithCache} from '../../../utils/color';
+import {normalizeThemeColor} from '../../../utils/color';
 import TextBox from '../textbox';
 
 import HSBPicker from './hsb-picker';
@@ -21,7 +21,7 @@ interface ColorPickerStore {
 }
 
 function isValidColor(color: string) {
-    return Boolean(parseColorWithCache(color));
+    return normalizeThemeColor(color, true) != null;
 }
 
 const colorPickerFocuses = new WeakMap<Node, () => void>();
@@ -45,12 +45,9 @@ function ColorPicker(props: ColorPickerProps) {
     }
 
     function onColorChange(rawValue: string) {
-        const value = rawValue.trim();
-        if (isValidColor(value)) {
-            props.onChange(value);
-        } else {
-            props.onChange(props.color);
-        }
+        const value = normalizeThemeColor(rawValue, true) ?? props.color;
+        props.onChange(value);
+        return value;
     }
 
     function focus() {
@@ -95,8 +92,7 @@ function ColorPicker(props: ColorPickerProps) {
             onkeypress={(e) => {
                 const input = e.target as HTMLInputElement;
                 if (e.key === 'Enter') {
-                    const {value} = input;
-                    onColorChange(value);
+                    const value = onColorChange(input.value);
                     blur();
                     onColorPreview(value);
                 }

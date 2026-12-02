@@ -1,3 +1,4 @@
+declare const __CHROMIUM_MV3__: boolean;
 declare const __THUNDERBIRD__: boolean;
 
 interface SheetWatcher {
@@ -6,7 +7,9 @@ interface SheetWatcher {
 }
 
 let canUseSheetProxy = false;
-document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseSheetProxy = true, {once: true});
+if (!__CHROMIUM_MV3__) {
+    document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseSheetProxy = true, {once: true});
+}
 
 export function createSheetWatcher(
     element: HTMLLinkElement | HTMLStyleElement,
@@ -14,6 +17,9 @@ export function createSheetWatcher(
     callback: () => void,
     isCancelled: () => boolean,
 ): SheetWatcher {
+    if (__CHROMIUM_MV3__) {
+        return createRAFSheetWatcher(element, safeGetSheetRules, callback, isCancelled);
+    }
     let rafSheetWatcher: SheetWatcher | null = null;
 
     function watchForSheetChanges() {

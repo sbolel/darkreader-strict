@@ -8,6 +8,7 @@ import {isChromium} from '../../../../utils/platform';
 import {isLocalFile} from '../../../../utils/url';
 import {Toggle} from '../../../controls';
 import {SettingsIcon, SunMoonIcon, SystemIcon, WatchIcon} from '../../../icons';
+import {getProtectedPageMessage} from '../../../utils';
 import SiteToggle from '../site-toggle';
 
 import MoreNewHighlight from './more-new-highlight';
@@ -54,7 +55,7 @@ export function getSiteToggleMessage(props: ExtWrapper) {
     const isProtected = !isFile && ((!__CHROMIUM_MV3__ && !tab.isInjected) || tab.isProtected);
 
     return isProtected ?
-        getLocalMessage('page_protected')
+        getProtectedPageMessage(tab.url)
         : isFile && !data.isAllowedFileSchemeAccess ?
             getLocalMessage('local_files_forbidden')
             : tab.isInDarkList ?

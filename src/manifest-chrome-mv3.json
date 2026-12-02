@@ -2,7 +2,7 @@
     "manifest_version": 3,
     "minimum_chrome_version": "106.0.0.0",
     "action": {
-        "default_title": "Dark Reader",
+        "default_title": "Dark Reader Strict",
         "default_icon": {
             "38": "icons/dr_active_38.png",
             "19": "icons/dr_active_19.png"
@@ -16,54 +16,52 @@
         "service_worker": "background/index.js"
     },
     "content_security_policy": {
-        "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src * data:; connect-src *; navigate-to 'self' https://darkreader.org/* https://github.com/darkreader/darkreader/blob/main/CONTRIBUTING.md https://github.com/darkreader/darkreader https://twitter.com/darkreaderapp; media-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'"
+        "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none';"
     },
     "content_scripts": [
         {
             "matches": [
-                "<all_urls>"
+                "*://*/*"
             ],
             "js": [
-                "inject/proxy.js"
+                "inject/entry.js"
             ],
             "run_at": "document_start",
             "all_frames": true,
-            "match_about_blank": true,
-            "world": "MAIN"
-        },
-        {
-            "matches": [
-                "<all_urls>"
-            ],
-            "js": [
-                "inject/fallback.js",
-                "inject/index.js"
-            ],
-            "run_at": "document_start",
-            "all_frames": true,
-            "match_about_blank": true,
-            "world": "ISOLATED"
-        },
-        {
-            "matches": [
-                "<all_urls>"
-            ],
-            "js": [
-                "inject/color-scheme-watcher.js"
-            ],
-            "run_at": "document_idle",
-            "all_frames": false,
             "match_about_blank": false,
-            "world": "ISOLATED"
+            "world": "ISOLATED",
+            "exclude_matches": [
+                "*://*.localhost/*",
+                "*://*.local/*",
+                "*://*.internal/*",
+                "*://*.lan/*",
+                "*://*.home.arpa/*",
+                "*://127.0.0.1/*",
+                "*://0.0.0.0/*",
+                "*://*.1password.com/*",
+                "*://*.bitwarden.com/*",
+                "*://*.bitwarden.eu/*",
+                "*://*.pass.proton.me/*",
+                "*://*.dashlane.com/*",
+                "*://accounts.google.com/*",
+                "*://login.microsoftonline.com/*",
+                "*://*.okta.com/*",
+                "*://*.duosecurity.com/*",
+                "*://*.proton.me/pass",
+                "*://*.proton.me/pass/*"
+            ],
+            "exclude_globs": [
+                "*://[*"
+            ]
         }
     ],
     "permissions": [
         "alarms",
-        "fontSettings",
         "scripting",
         "storage"
     ],
     "host_permissions": [
         "*://*/*"
-    ]
+    ],
+    "name": "Dark Reader Strict"
 }

@@ -1,3 +1,4 @@
+import {isRestrictedForTheming} from './sensitive-url';
 import type {UserSettings, TabInfo} from '../definitions';
 
 import {cachedFactory} from './cache';
@@ -341,6 +342,9 @@ function isInListOptimized(url: string, list: string[]) {
 }
 
 export function isURLEnabled(url: string, userSettings: UserSettings, {isProtected, isInDarkList, isDarkThemeDetected}: Partial<TabInfo>, isAllowedFileSchemeAccess = true): boolean {
+    if (isRestrictedForTheming(url)) {
+        return false;
+    }
     if (isLocalFile(url) && !isAllowedFileSchemeAccess) {
         return false;
     }

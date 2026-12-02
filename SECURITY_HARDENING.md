@@ -1,0 +1,98 @@
+# Dark Reader Strict for Chrome MV3
+
+Dark Reader Strict can start and generate themes offline. It ships its site fixes, has no news subscription and makes no install or uninstall request. For stylesheets, it uses only the CSS rules Chrome exposes in the visited document. Browser-managed settings sync starts disabled on a fresh install and remains available as a separate user preference.
+
+## Upstream security baseline
+
+The branch starts at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+
+## Controls and trade-offs
+
+| Area | Enforcement | Effect on users |
+| --- | --- | --- |
+| News, configuration and lifecycle | The worker imports six packaged configuration files at build time. Stored sync flags and remote-load requests cannot select another source. News always returns an empty list. The popup hides news and anniversary notifications. Installation metadata stays local. | Site-fix updates arrive with a new build. User-opened help links still work. |
+| Packaged site-fix CSS | The Strict build parses the dynamic and inversion fix declarations. It drops imports, resource URLs, image sets and unsupported value functions, including inside shorthand declarations and custom properties. It packages identical filtered data in the worker and configuration files. | Neighboring color rules, selectors that contain URL text, and local color templates still apply. A fix that depended on an external asset can look different. |
+| Privileged stylesheet requests | The worker rejects every stylesheet request before DNS resolution, including requests for the sender's own origin. An older content script in a permitted document receives an error with its request ID. | A page cannot induce a privileged stylesheet connection or receive response bytes through the worker. |
+| Stylesheet access in the document | The isolated content script reads the CSS object model (CSSOM), including readable `@import` rules. Chrome enforces access on each sheet. | Inline, same-origin and CORS-readable rules can be themed. Inaccessible sheets and imports keep the site's styling, which can leave parts of a page light. |
+| Extension CSP | Chrome enforces `default-src 'none'` and `connect-src 'none'`. The UI can load packaged scripts, styles, fonts, and images, plus data images. Frames, embedded objects, child workers, forms, and changes to the document base are denied. | Popup messaging, packaged icons and fonts, and local settings downloads work offline. Visited pages load their own resources under their own policies. [Chrome extension CSP](https://developer.chrome.com/docs/extensions/reference/manifest/content-security-policy) · [CSP connection directive](https://www.w3.org/TR/CSP3/#directive-connect-src) |
+| Image analysis | The renderer accepts inline or same-origin images. Direct reads omit credentials, reject redirects and enforce an image MIME and a 512 KiB streaming limit. Each document permits eight concurrent analyses, with a five-second deadline and cancellation on teardown. The renderer checks dimensions before allocating pixel buffers and keeps recent results in bounded, isolated memory. | Large, unsupported or slow images keep their page styling. Reloading a document starts a fresh cache. Page session storage cannot provide image metadata to the renderer. |
+| Isolated execution | The release ships no page-world proxy. All programmatic injections target a browser-issued document ID in the isolated world. Theme updates use DOM observation and the existing animation-frame checks for ordinary and adopted stylesheets. | Closed shadow roots and some CSSOM edits, including replacements that preserve rule counts, can escape detection. Polling can cost more than proxy notifications. |
+| Sensitive documents | The isolated bootstrap inspects the full ancestor chain. An ancestor on a path-sensitive origin needs a readable, observable permitted path. The worker validates the tab, sender and exact document, and each injected bundle rechecks the document before initialization. A protected route revokes the theme in affected descendants. | Vaults, login pages, local hosts and descendants whose sensitive ancestry cannot be verified keep their own appearance. Permitted sibling frames continue working. Site lists and the protected-pages toggle cannot override the policy. |
+| Stored settings and UI messages | Chrome restricts local and sync storage to trusted extension contexts during worker startup. The worker, import and export paths project data onto the public settings schema. Firefox-family UI ports check the extension ID, exact UI URL and accepted operation before dispatch. | Importing a settings file preserves worker-owned records. Validation diagnostics identify fields and reasons. Isolated content scripts receive their theme through extension messaging. |
+| Large synchronized settings | Sync writes each changed setting and its uniquely named fragments together. After a successful save, the worker lists fragments for the saved fields, rereads their current records, and removes obsolete fragments. Reads check both byte limits and fragment counts. | Site lists remain arrays in memory, local fallback and backup files. A later save also removes fragments left by competing writes from another profile. |
+| Font and alarm permissions | Font choices come from a fixed list. The release registers no periodic wake, network-cache or news alarms. One-shot alarms serve enabled time or sunrise/sunset automation. Missing alarm APIs are tolerated. | Font choices do not reveal installed fonts. Scheduled transitions depend on Chrome's alarms API. |
+
+The vault list covers 1Password, Bitwarden (.com and .eu), Dashlane, the Proton Pass host and `/pass` routes on Proton domains. The login list covers Google Accounts, Microsoft Online login, Okta and Duo Security. A cross-origin iframe below a path-sensitive Proton ancestor stays unthemed because Chrome exposes only the ancestor origin. A same-origin descendant can theme when it can read the full path and observe navigation. After revocation, a full navigation or reload starts a fresh eligibility check. [Chrome match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns) · [Chrome content-script matching](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)
+
+The site-fix compiler covers extension-supplied CSS. Custom styles explicitly entered in the stylesheet editor or DevTools are applied as authored.
+
+Strict themes inline SVG logos through their individual fill and stroke colors. It skips automatic whole-logo inversion because serializing a live SVG subtree would allocate the full markup before its size could be checked. SVG images supplied as bounded data or same-origin resources still go through image analysis.
+
+Sync cleanup uses the browser’s key inventory where available. On Chrome versions before 130, the trusted worker reads the quota-bounded sync area to obtain its key names and immediately discards the values. Normal settings loads and exports request only recognized fields. An offline device can deliver fragments after cleanup. The next save of the affected field scans again. The concurrency regressions use two simulated profiles with different delivery orders. Live cloud-account synchronization has not been exercised.
+
+### Why background stylesheet requests fail closed
+
+An HTTPS hostname can resolve to a private or loopback address. A separate DNS lookup cannot bind Chrome's later connection to the address that was checked. The supported Chrome versions also lack a portable guarantee that `targetAddressSpace: 'public'` will constrain that connection. Strict therefore skips the request entirely, including retries. The content script never fetches a second copy of an unreadable stylesheet. [Local Network Access draft, Fetch API](https://wicg.github.io/local-network-access/#fetch-api)
+
+The other extension targets also use readable CSSOM and settle inaccessible-sheet lookups locally. The standalone library retains its explicit caller-supplied fetch callback. Thunderbird keeps its ordinary mail-message theming behavior. The tagged release workflow distributes only the Strict Chrome MV3 package.
+
+## Build and install unpacked
+
+From the repository root, install the locked dependencies and build the release.
+
+```sh
+npm ci
+npm run code-style
+npm test
+npm run build -- --release --chrome-mv3
+```
+
+1. Open `chrome://extensions` and enable **Developer mode**.
+2. Select **Load unpacked** and choose `build/release/chrome-mv3`, the directory containing `manifest.json`.
+3. Confirm that Chrome displays **Dark Reader Strict**. Reload an ordinary web page to apply the theme. Disable another copy of Dark Reader on the same page when checking which extension supplied the theme.
+4. After rebuilding, use **Reload** on the extension card and refresh the page.
+
+The security tests send synthetic requests through the registered background message listener and assert that the network API receives zero calls. The artifact tests build a fresh Chrome MV3 release, require the exact CSP in the generated manifest, and check the worker bundle for network transports and DNS lookups. They also check the injected code and popup bundles. The build produces `build/release/darkreader-chrome-mv3.zip`.
+
+With Chrome installed, run the native release tests and compare the exact archive with the tested directory. The verifier prints the ZIP's SHA-256 after it checks every member.
+
+```sh
+npm run test:chrome-mv3:release
+python3 tasks/verify-chrome-mv3-release.py
+```
+
+The native suite uses disposable profiles with DNS disabled. It exercises the toolbar popup and service worker connection policy, remote subresource denial, downloads, readable and inaccessible stylesheets, image analysis, packaged site fixes, nested-frame revocation and storage isolation. The fixtures supply their own responses.
+
+The tagged workflow runs style, unit, build and browser checks with read-only repository access. It verifies the ZIP against the tested files and makes only `darkreader-chrome-mv3.zip` available to the publishing job. That job requires successful verification on a version tag, checks the downloaded ZIP's SHA-256, and publishes that one file. Dependency installation and builds run in the read-only job. Manual workflow runs produce a verification artifact.
+
+## Rebase onto a future upstream release
+
+Run this from a clean checkout. The commands verify the upstream remote, select the newest stable three-part version tag advertised by upstream, retain a local backup branch, and replay the fork commits. The backup branch remains available for comparing the result.
+
+```sh
+(
+    set -eu
+    test -z "$(git status --porcelain)"
+    git switch feat/strict-hardening
+    test "$(git remote get-url upstream)" = "https://github.com/darkreader/darkreader.git"
+    git fetch upstream --tags
+    old_base=$(git describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' HEAD)
+    new_base=$(git ls-remote --refs --tags --sort=-version:refname upstream |
+        awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {sub("^refs/tags/", "", $2); print $2; exit}')
+    test -n "$new_base"
+    if test "$old_base" = "$new_base"; then
+        echo "Already based on $new_base"
+        exit 0
+    fi
+    git merge-base --is-ancestor "$old_base" "$new_base"
+    git merge-base --is-ancestor v4.9.135 "$new_base"
+    backup="backup/strict-before-$new_base"
+    git branch "$backup" HEAD
+    git rebase --keep-empty --onto "$new_base" "$old_base" feat/strict-hardening
+    git range-diff "$old_base..$backup" "$new_base..HEAD"
+)
+```
+
+If a conflict occurs, inspect `git status` and the affected upstream change. After resolving each file, stage it with `git add -- <resolved-file>` and run `git rebase --continue`. To return to the original branch state during a conflict, run `git rebase --abort`.
+
+After a successful rebase, run the build, browser and archive verification commands above. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.

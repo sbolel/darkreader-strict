@@ -1,6 +1,6 @@
 import {TestEnvironment} from 'jest-environment-node';
 import {launch} from 'puppeteer-core';
-import {WebSocketServer} from 'ws';
+import {WebSocket, WebSocketServer} from 'ws';
 
 import {generateHTMLCoverageReports} from './coverage.js';
 import {getChromePath, getFirefoxPath, chromeMV3ExtensionDebugDir, chromeMV3PlusExtensionDebugDir, firefoxExtensionDebugDir, getEdgePath} from './paths.js';
@@ -10,11 +10,13 @@ const TEST_SERVER_PORT = 8891;
 const CORS_SERVER_PORT = 8892;
 const FIREFOX_DEVTOOLS_PORT = 8893;
 const POPUP_TEST_PORT = 8894;
+const TEST_HOST = 'page.example.org';
+const CORS_HOST = 'styles.example.org';
+const EVENT_TIMEOUT_MS = 4000;
 
 export default class CustomJestEnvironment extends TestEnvironment {
-    /** @type {() => void} */
-    extensionStartListeners = [];
     pageEventListeners = new Map();
+    pageSocket = null;
 
     /** @type {Browser} */
     browser;
@@ -23,32 +25,17 @@ export default class CustomJestEnvironment extends TestEnvironment {
 
     async setup() {
         await super.setup();
-
-        const promises1 = [
-            this.createMessageServer(),
-            this.launchBrowser(),
-        ];
-        const promises2 = [
-            createTestServer(TEST_SERVER_PORT),
-            createTestServer(CORS_SERVER_PORT),
-        ];
-
-        const results1 = await Promise.all(promises1);
-        this.messageServer = results1[0];
-        this.browser = results1[1];
-
-        promises2.push(
-            this.createTestPage(),
-        );
-
-        const results2 = await Promise.all(promises2);
-        this.testServer = results2[0];
-        this.corsServer = results2[1];
-        this.page = results2[2];
-
-        // Wait for tabs to load?
-
-        this.assignTestGlobals(this.global, this.testServer, this.corsServer, this.page);
+        try {
+            this.messageServer = await this.createMessageServer();
+            this.testServer = await createTestServer(TEST_SERVER_PORT, TEST_HOST);
+            this.corsServer = await createTestServer(CORS_SERVER_PORT, CORS_HOST);
+            await this.launchBrowser();
+            this.page = await this.createTestPage();
+            this.assignTestGlobals(this.global, this.testServer, this.corsServer, this.page);
+        } catch (error) {
+            await this.closeResources();
+            throw error;
+        }
     }
 
     /**
@@ -56,7 +43,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
      */
     async waitForStartup() {
         if (!this.extensionOrigin) {
-            return new Promise((ready) => this.extensionStartListeners.push(ready));
+            await this.awaitForEvent('background-ready');
         }
     }
 
@@ -72,6 +59,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
         } else if (this.global.product === 'firefox') {
             browser = await this.launchFirefox();
         }
+        this.browser = browser;
         // Wait for the extension to start
         await this.waitForStartup();
         return browser;
@@ -93,10 +81,14 @@ export default class CustomJestEnvironment extends TestEnvironment {
         return await launch({
             args: [
                 '--show-component-extension-options',
+                '--enable-unsafe-extension-debugging',
+                `--host-resolver-rules=MAP ${TEST_HOST} 127.0.0.1, MAP ${CORS_HOST} 127.0.0.1`,
+                '--no-proxy-server',
             ],
             enableExtensions: [extensionDir],
             executablePath,
-            headless: false,
+            dumpio: process.env.CI === 'true',
+            headless: true,
             pipe: true,
         });
     }
@@ -115,10 +107,13 @@ export default class CustomJestEnvironment extends TestEnvironment {
         return await launch({
             args: [
                 '--show-component-extension-options',
+                '--enable-unsafe-extension-debugging',
+                `--host-resolver-rules=MAP ${TEST_HOST} 127.0.0.1, MAP ${CORS_HOST} 127.0.0.1`,
+                '--no-proxy-server',
             ],
             enableExtensions: [extensionDir],
             executablePath,
-            headless: false,
+            headless: true,
             pipe: true,
         });
     }
@@ -135,9 +130,14 @@ export default class CustomJestEnvironment extends TestEnvironment {
             browser: 'firefox',
             executablePath: firefox,
             protocol: 'webDriverBiDi',
-            headless: false,
+            headless: true,
             args: [`--remote-debugging-port=${FIREFOX_DEVTOOLS_PORT}`],
+            extraPrefsFirefox: {
+                'network.dns.localDomains': `${TEST_HOST},${CORS_HOST}`,
+                'network.proxy.type': 0,
+            },
         });
+        this.browser = browser;
         await browser.installExtension(firefoxExtensionDebugDir);
         return browser;
     }
@@ -165,13 +165,22 @@ export default class CustomJestEnvironment extends TestEnvironment {
         return await backgroundTarget.page();
     }
 
-    async awaitForEvent(uuid) {
-        return new Promise((resolve) => {
-            if (this.pageEventListeners.has(uuid)) {
-                this.pageEventListeners.get(uuid).push(resolve);
-            } else {
-                this.pageEventListeners.set(uuid, [resolve]);
-            }
+    async awaitForEvent(uuid, url = this.page?.url() ?? 'extension startup') {
+        return new Promise((resolve, reject) => {
+            const listeners = this.pageEventListeners.get(uuid) ?? new Set();
+            const ready = () => {
+                clearTimeout(timer);
+                resolve();
+            };
+            const timer = setTimeout(() => {
+                listeners.delete(ready);
+                if (listeners.size === 0) {
+                    this.pageEventListeners.delete(uuid);
+                }
+                reject(new Error(`${this.global.product}: timed out waiting for ${uuid} on ${url}`));
+            }, EVENT_TIMEOUT_MS);
+            listeners.add(ready);
+            this.pageEventListeners.set(uuid, listeners);
         });
     }
 
@@ -182,12 +191,12 @@ export default class CustomJestEnvironment extends TestEnvironment {
      * @returns Promise which resolves when page loads
      */
     async pageGoto(url, gotoOptions) {
+        // A Firefox document can keep its socket open while it is in the back-forward cache.
+        this.pageSocket = null;
         // Normalize URL
         const pathname = new URL(url).pathname;
         // Depending on external circumstances, page may connect to server before page.goto() reolves
-        const promise = this.awaitForEvent(`ready-${pathname}`);
-        await this.page.goto(url, gotoOptions);
-        await promise;
+        await Promise.all([this.awaitForEvent(`ready-${pathname}`, url), this.page.goto(url, gotoOptions)]);
     }
 
     async openTestPage(url, gotoOptions) {
@@ -257,6 +266,19 @@ export default class CustomJestEnvironment extends TestEnvironment {
     }
 
     assignTestGlobals(global, testServer, corsServer, page) {
+        let chromiumColorSchemeOverride = null;
+        async function setChromiumColorSchemeOverride(value) {
+            await page.emulateMediaFeatures(value === null ? [] : [{name: 'prefers-color-scheme', value}]);
+            chromiumColorSchemeOverride = value;
+        }
+
+        if (global.product !== 'firefox') {
+            global.snapshotColorScheme = async () => {
+                const override = chromiumColorSchemeOverride;
+                return {override, restore: () => setChromiumColorSchemeOverride(override)};
+            };
+        }
+
         global.getColorScheme = async () => {
             if (global.product === 'firefox') {
                 return await global.backgroundUtils.getColorScheme();
@@ -279,46 +301,49 @@ export default class CustomJestEnvironment extends TestEnvironment {
             if (global.product === 'firefox') {
                 await global.pageUtils.emulateColorScheme(colorScheme);
                 await global.backgroundUtils.emulateColorScheme(colorScheme);
-                const newPageColorScheme = await global.backgroundUtils.getColorScheme();
-                const newBGColorScheme = await global.pageUtils.getColorScheme();
+                const newPageColorScheme = await global.pageUtils.getColorScheme();
+                const newBGColorScheme = await global.backgroundUtils.getColorScheme();
                 if (newPageColorScheme !== colorScheme || newBGColorScheme !== colorScheme) {
                     throw new Error('Failed to apply new color scheme');
                 }
                 return;
             }
-            await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: colorScheme}]);
-            // Switching Edge to MV3
-            // if (global.product === 'edge') {
-            //     const page = await this.getChromiumMV2BackgroundPage();
-            //     await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: colorScheme}]);
-            // }
+            await setChromiumColorSchemeOverride(colorScheme);
         };
 
         global.loadTestPage = async (paths, gotoOptions) => {
             const {cors, ...testPaths} = paths;
             testServer.setPaths(testPaths);
             cors && corsServer.setPaths(cors);
-            await this.openTestPage(`http://localhost:${TEST_SERVER_PORT}`, gotoOptions);
+            await this.openTestPage(testServer.url, gotoOptions);
         };
 
+        global.fixtureURL = testServer.url;
         global.corsURL = corsServer.url;
+        global.loadExcludedPage = async () => {
+            this.pageSocket = null;
+            await page.goto(`http://localhost:${TEST_SERVER_PORT}/`);
+        };
     }
 
     /**
-     * Creates a server and returns once extension connects to it
+     * Starts the test WebSocket server before the browser is launched.
      * @returns {Promise<WebSocketServer>} server
      */
     async createMessageServer() {
         const awaitForEvent = this.awaitForEvent.bind(this);
 
-        return new Promise((resolve) => {
-            const wsServer = new WebSocketServer({port: POPUP_TEST_PORT});
+        return new Promise((resolve, reject) => {
+            const wsServer = new WebSocketServer({host: '127.0.0.1', port: POPUP_TEST_PORT});
+            wsServer.once('error', reject);
+            wsServer.once('listening', () => {
+                wsServer.removeListener('error', reject);
+                resolve(wsServer);
+            });
             let backgroundSocket = null;
             let devToolsSocket = null;
-            const popupSockets = new Set();
-            const pageSockets = new Set();
-            const resolvers = new Map();
-            const rejectors = new Map();
+            let popupSocket = null;
+            const requests = new Map();
 
             let onDownloadCallback = null;
 
@@ -329,67 +354,72 @@ export default class CustomJestEnvironment extends TestEnvironment {
                         // This is the initial message which contains extension's URL origin
                         // and signals that extenstion is ready
                         this.extensionOrigin = message.data.extensionOrigin;
-                        this.extensionStartListeners.forEach((ready) => ready());
-                        ws.on('close', () => backgroundSocket = null);
                         backgroundSocket = ws;
-                        resolve(wsServer);
+                        this.onPageEventResponse('background-ready');
                     } else if (message.id === null && message.data && message.data.type === 'devtools') {
-                        ws.on('close', () => devToolsSocket = null);
                         devToolsSocket = ws;
                         this.onPageEventResponse(message.data.uuid);
                     } else if (message.id === null && message.data && message.data.type === 'popup') {
-                        ws.on('close', () => popupSockets.delete(ws));
-                        popupSockets.add(ws);
+                        popupSocket = ws;
                         this.onPageEventResponse(message.data.uuid);
                     } else if (message.id === null && message.data && message.data.type === 'page') {
                         if (message.data.message === 'page-ready' && message.data.uuid === 'ready-/') {
-                            ws.on('close', () => pageSockets.delete(ws));
-                            pageSockets.add(ws);
+                            this.pageSocket = ws;
                         }
                         this.onPageEventResponse(message.data.uuid);
                     } else if (message.id === null && message.data && message.data.type === 'download') {
                         if (onDownloadCallback) {
                             onDownloadCallback(message.data);
                         }
-                    } else if (message.error) {
-                        const reject = rejectors.get(message.id);
-                        reject(message.error);
                     } else {
-                        const resolve = resolvers.get(message.id);
-                        resolve(message.data);
+                        const request = requests.get(message.id);
+                        if (request?.socket === ws) {
+                            requests.delete(message.id);
+                            clearTimeout(request.timer);
+                            if (message.error) {
+                                request.reject(new Error(message.error));
+                            } else {
+                                request.resolve(message.data);
+                            }
+                        }
                     }
-                    resolvers.delete(message.id);
-                    rejectors.delete(message.id);
                 });
             });
 
-            function sendToContext(sockets, type, data) {
+            function sendToContext(socket, type, data) {
+                if (socket?.readyState !== WebSocket.OPEN) {
+                    return Promise.reject(new Error(`No connected browser test context for ${type}`));
+                }
                 return new Promise((resolve, reject) => {
                     const id = generateRandomId();
-                    resolvers.set(id, resolve);
-                    rejectors.set(id, reject);
-                    const json = JSON.stringify({type, data, id});
-                    for (const ws of sockets) {
-                        ws.send(json);
-                    }
+                    const timer = setTimeout(() => {
+                        requests.delete(id);
+                        reject(new Error(`Browser test command ${type} did not respond`));
+                    }, EVENT_TIMEOUT_MS);
+                    requests.set(id, {socket, resolve, reject, timer});
+                    socket.send(JSON.stringify({type, data, id}));
                 });
             }
 
-            function sendToPopup(type, data) {
-                return sendToContext(Array.from(popupSockets), type, data);
+            async function sendToPopup(type, data) {
+                if (popupSocket?.readyState !== WebSocket.OPEN) {
+                    await awaitForEvent('ready-/ui/popup/index.html');
+                }
+                return sendToContext(popupSocket, type, data);
             }
 
-            function sendToDevTools(type, data) {
-                return sendToContext([devToolsSocket], type, data);
+            async function sendToDevTools(type, data) {
+                if (devToolsSocket?.readyState !== WebSocket.OPEN) {
+                    await awaitForEvent('ready-/ui/devtools/index.html');
+                }
+                return sendToContext(devToolsSocket, type, data);
             }
 
             function sendToBackground(type, data) {
-                return sendToContext([backgroundSocket], type, data);
+                return sendToContext(backgroundSocket, type, data);
             }
 
-            function sendToPage(type, data) {
-                return sendToContext(Array.from(pageSockets), type, data);
-            }
+            const sendToPage = (type, data) => sendToContext(this.pageSocket, type, data);
 
             async function applyDevtoolsConfig(type, fixes) {
                 const promise = awaitForEvent('darkreader-dynamic-theme-ready');
@@ -403,6 +433,7 @@ export default class CustomJestEnvironment extends TestEnvironment {
                 saveFile: async (name, content) => sendToPopup('popup-saveFile', {name, content}),
                 click: async (selector) => await sendToPopup('popup-click', selector),
                 exists: async (selector) => await sendToPopup('popup-exists', selector),
+                hasElement: async (selector) => await sendToPopup('popup-has-element', selector),
             };
 
             this.global.devtoolsUtils = {
@@ -424,7 +455,6 @@ export default class CustomJestEnvironment extends TestEnvironment {
                 emulateColorScheme: async (colorScheme) => {
                     await sendToBackground('firefox-emulateColorScheme', colorScheme);
                 },
-                setNews: async (news) => await sendToBackground('setNews', news),
                 onDownload: (callback) => onDownloadCallback = callback,
             };
 
@@ -434,6 +464,35 @@ export default class CustomJestEnvironment extends TestEnvironment {
                     return await sendToPage('firefox-getColorScheme');
                 },
             };
+
+            if (this.global.product === 'firefox') {
+                this.global.snapshotColorScheme = async () => {
+                    const savedPage = this.pageSocket?.readyState === WebSocket.OPEN ? this.pageSocket : null;
+                    const [override, pageOverride] = await Promise.all([
+                        sendToBackground('firefox-getColorSchemeOverride'),
+                        savedPage ? sendToContext(savedPage, 'firefox-getColorSchemeOverride') : undefined,
+                    ]);
+                    return {
+                        override,
+                        pageOverride,
+                        restore: async () => {
+                            const currentPage = this.pageSocket;
+                            try {
+                                if (currentPage?.readyState === WebSocket.OPEN) {
+                                    // Firefox emulates a document, so a replacement document starts without an override.
+                                    await sendToContext(currentPage, 'firefox-emulateColorScheme', currentPage === savedPage ? pageOverride : null);
+                                }
+                            } catch (error) {
+                                if (currentPage?.readyState === WebSocket.OPEN) {
+                                    throw error;
+                                }
+                            } finally {
+                                await sendToBackground('firefox-emulateColorScheme', override);
+                            }
+                        },
+                    };
+                };
+            }
 
             this.global.awaitForEvent = awaitForEvent;
         });
@@ -454,14 +513,18 @@ export default class CustomJestEnvironment extends TestEnvironment {
             promises.push(promise);
         }
 
-        // Note: this.browser.close() will close all tabs, so no need to close them
-        // explicitly
-        promises.push([
+        promises.push(this.closeResources());
+        await Promise.all(promises);
+    }
+
+    async closeResources() {
+        const messageServer = this.messageServer;
+        messageServer?.clients.forEach((socket) => socket.terminate());
+        await Promise.all([
             this.testServer?.close(),
             this.corsServer?.close(),
-            this.messageServer?.close(),
+            messageServer && new Promise((resolve) => messageServer.close(resolve)),
             this.browser?.close(),
         ]);
-        await Promise.all(promises);
     }
 }

@@ -1,6 +1,7 @@
 import type {MessageBGtoCS, MessageCStoBG} from '../../definitions';
 import {MessageTypeBGtoCS, MessageTypeCStoBG} from '../../utils/message';
 import {shouldIgnoreCors} from '../../utils/network';
+import {isExtension} from '../../utils/platform';
 import {generateUID} from '../../utils/uid';
 
 interface FetchRequest {
@@ -14,6 +15,9 @@ const resolvers = new Map<string, (data: string) => void>();
 const rejectors = new Map<string, (reason?: any) => void>();
 
 export async function bgFetch(request: FetchRequest): Promise<string> {
+    if (isExtension) {
+        throw new Error('Background stylesheet requests are disabled');
+    }
     if ((window as any).DarkReader?.Plugins?.fetch) {
         return (window as any).DarkReader.Plugins.fetch(request);
     }
@@ -29,16 +33,18 @@ export async function bgFetch(request: FetchRequest): Promise<string> {
     });
 }
 
-chrome.runtime.onMessage.addListener(({type, data, error, id}: MessageBGtoCS) => {
-    if (type === MessageTypeBGtoCS.FETCH_RESPONSE) {
-        const resolve = resolvers.get(id!);
-        const reject = rejectors.get(id!);
-        resolvers.delete(id!);
-        rejectors.delete(id!);
-        if (error) {
-            reject && reject(typeof error === 'string' ? new Error(error) : error);
-        } else {
-            resolve && resolve(data);
+if (!isExtension) {
+    chrome.runtime.onMessage.addListener(({type, data, error, id}: MessageBGtoCS) => {
+        if (type === MessageTypeBGtoCS.FETCH_RESPONSE) {
+            const resolve = resolvers.get(id!);
+            const reject = rejectors.get(id!);
+            resolvers.delete(id!);
+            rejectors.delete(id!);
+            if (error) {
+                reject && reject(typeof error === 'string' ? new Error(error) : error);
+            } else {
+                resolve && resolve(data);
+            }
         }
-    }
-});
+    });
+}

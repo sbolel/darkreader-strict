@@ -1,5 +1,5 @@
 import type {DebugMessageBGtoCS, MessageBGtoCS, MessageCStoBG, MessageCStoUI, MessageUItoCS} from '../definitions';
-import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme} from '../utils/media-query';
+import {isSystemDarkModeEnabled, runColorSchemeChangeDetector, stopColorSchemeChangeDetector, emulateColorScheme, getColorSchemeOverride} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, MessageTypeBGtoCS, MessageTypeCStoBG, MessageTypeCStoUI, MessageTypeUItoCS} from '../utils/message';
 import {generateUID} from '../utils/uid';
 import {HOMEPAGE_URL} from '../utils/links';
@@ -7,6 +7,7 @@ import {activateTheme} from '@plus/utils/theme';
 
 import {writeEnabledForHost} from './cache';
 import {runDarkThemeDetector, stopDarkThemeDetector} from './detector';
+import {isDocumentAllowed} from './document-policy';
 import {createOrUpdateDynamicTheme, removeDynamicTheme, cleanDynamicThemeCache} from './dynamic-theme';
 import {collectCSS} from './dynamic-theme/css-collection';
 import {createOrUpdateStyle, removeStyle} from './style';
@@ -47,21 +48,27 @@ function cleanup() {
     stopColorSchemeChangeDetector();
 }
 
+function unloadDocument() {
+    cleanup();
+    removeStyle();
+    removeSVGFilter();
+    if (document.documentElement) {
+        removeDynamicTheme();
+    }
+}
+
 function sendMessageForTesting(uuid: string) {
     document.dispatchEvent(new CustomEvent('test-message', {detail: uuid}));
 }
 
 function sendMessage(message: MessageCStoBG | MessageCStoUI): true | undefined {
-    if (unloaded) {
+    if (unloaded || (__CHROMIUM_MV3__ && !isDocumentAllowed())) {
         return;
     }
     const responseHandler = (response: MessageBGtoCS | 'unsupportedSender' | undefined) => {
         // Vivaldi bug workaround. See TabManager for details.
         if (response === 'unsupportedSender' || response?.type === MessageTypeBGtoCS.UNSUPPORTED_SENDER) {
-            removeStyle();
-            removeSVGFilter();
-            removeDynamicTheme();
-            cleanup();
+            unloadDocument();
         }
     };
 
@@ -93,6 +100,9 @@ function sendMessage(message: MessageCStoBG | MessageCStoUI): true | undefined {
 }
 
 function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) {
+    if (unloaded || (__CHROMIUM_MV3__ && !isDocumentAllowed())) {
+        return;
+    }
     if (__DEBUG__ && message.type === DebugMessageTypeBGtoCS.RELOAD) {
         logWarn('Cleaning up before update');
         cleanup();
@@ -167,6 +177,8 @@ function onMessage(message: MessageBGtoCS | MessageUItoCS | DebugMessageBGtoCS) 
             collectCSS().then((collectedCSS) => sendMessage({type: MessageTypeCStoUI.EXPORT_CSS_RESPONSE, data: collectedCSS}));
             break;
         case MessageTypeBGtoCS.UNSUPPORTED_SENDER:
+            unloadDocument();
+            break;
         case MessageTypeBGtoCS.CLEAN_UP:
             removeStyle();
             removeSVGFilter();
@@ -228,6 +240,9 @@ if (!isPictureInPicture) {
     );
 }
 
+if (__CHROMIUM_MV3__) {
+    window.__darkreader__documentPolicy!.onRevoke(unloadDocument);
+}
 chrome.runtime.onMessage.addListener(onMessage);
 sendConnectionOrResumeMessage(MessageTypeCStoBG.DOCUMENT_CONNECT);
 scheduleConnectionRetry();
@@ -259,7 +274,7 @@ if (!__THUNDERBIRD__) {
     addEventListener('resume', onResume, {passive: true});
 }
 
-if (location.origin === HOMEPAGE_URL) {
+if (!__CHROMIUM_MV3__ && location.origin === HOMEPAGE_URL) {
     document.addEventListener('__darkreader_activate__', async (e) => {
         const {email, key} = (e as CustomEvent).detail;
         const result = await activateTheme(email, key);
@@ -292,7 +307,7 @@ if (__TEST__) {
         }
     }
 
-    const socket = new WebSocket(`ws://localhost:8894`);
+    const socket = new WebSocket('ws://127.0.0.1:8894');
     socket.onopen = async () => {
         document.addEventListener('test-message', (e) => {
             socket.send(JSON.stringify({
@@ -328,6 +343,10 @@ if (__TEST__) {
             switch (type) {
                 case 'firefox-getColorScheme': {
                     respond(isSystemDarkModeEnabled() ? 'dark' : 'light');
+                    break;
+                }
+                case 'firefox-getColorSchemeOverride': {
+                    respond(getColorSchemeOverride());
                     break;
                 }
                 case 'firefox-emulateColorScheme': {
