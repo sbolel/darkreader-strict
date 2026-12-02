@@ -358,10 +358,11 @@ describe('IMAGE ANALYSIS', () => {
             '</style>',
             '<h1>Weird color <strong>Power</strong>!</h1>',
         );
+        const original = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const expected = /^url\("(?:blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/;
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
-        expect(background).toMatch(/^url\("[^"]+"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/);
+        const background = await waitForBackgroundImage('h1', performance.now() + 3000, 'the filtered SVG followed by the darkened gradient',
+            (value) => value !== original && expected.test(value));
         await expectFilteredSVG(background, 8, 8);
     });
 
@@ -372,10 +373,11 @@ describe('IMAGE ANALYSIS', () => {
             '</style>',
             '<h1>Weird color <strong>Power</strong>!</h1>',
         );
+        const original = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const expected = /^url\("(?:blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\)$/;
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
-        expect(background).toMatch(/^url\("[^"]+"\)$/);
+        const background = await waitForBackgroundImage('h1', performance.now() + 3000, 'a single filtered SVG URL',
+            (value) => value !== original && expected.test(value));
         await expectFilteredSVG(background, 6, 3, {...theme, sepia: theme.sepia + 10});
     });
 
