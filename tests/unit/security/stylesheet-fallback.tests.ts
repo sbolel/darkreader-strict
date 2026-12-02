@@ -1,9 +1,12 @@
 // Details and fetching use the real style manager. The sheet renderer is outside these checks.
-jest.mock('../../../src/inject/dynamic-theme/stylesheet-modifier', () => ({createStyleSheetModifier: () => ({})}));
+const mockDisposeModifier = jest.fn();
+jest.mock('../../../src/inject/dynamic-theme/stylesheet-modifier', () => ({
+    createStyleSheetModifier: () => ({dispose: mockDisposeModifier}),
+}));
 
 const fixture = 'https://cdn.example.org/fixture.css';
 const pageOrigin = 'https://page.example.org';
-const flags = ['__CHROMIUM_MV2__', '__FIREFOX_MV2__', '__THUNDERBIRD__'];
+const flags = ['__CHROMIUM_MV2__', '__FIREFOX_MV2__', '__THUNDERBIRD__', '__CHROMIUM_MV3__'];
 
 class TestLink extends EventTarget {
     href = fixture;
@@ -15,13 +18,17 @@ class TestLink extends EventTarget {
 
 beforeEach(() => {
     jest.resetModules();
+    mockDisposeModifier.mockClear();
     Object.assign(globalThis, {
         window: globalThis,
         location: new URL(pageOrigin),
         document: Object.assign(new EventTarget(), {createElement: () => ({href: ''})}),
         HTMLLinkElement: TestLink,
         HTMLStyleElement: class {},
-        MutationObserver: class {},
+        MutationObserver: class {
+            disconnect() {
+            }
+        },
         CSSStyleSheet: class {
             cssRules: Array<{cssText: string}> = [];
             replaceSync(text: string) {
@@ -55,6 +62,27 @@ test.each(flags)('%s settles opaque sheets locally and retains readable CSSOM ru
     expect(fetch).not.toHaveBeenCalled();
     expect(sendMessage).not.toHaveBeenCalled();
     expect(addListener).not.toHaveBeenCalled();
+});
+
+test('an extension link releases the modifier for each retired stylesheet source', async () => {
+    Object.assign(globalThis, {__CHROMIUM_MV3__: true});
+    const {manageStyle} = await import('../../../src/inject/dynamic-theme/style-manager');
+    const link = new TestLink();
+    const firstRules = [{cssText: '.fixture { color: red }'}];
+    const nextRules = [{cssText: '.fixture { color: green }'}];
+    link.sheet = {cssRules: firstRules};
+    const manager = manageStyle(link as unknown as HTMLLinkElement, {loadingStart: jest.fn(), loadingEnd: jest.fn(), update: jest.fn()});
+    expect(manager.details({secondRound: false})).toEqual({rules: firstRules});
+
+    link.href = 'https://page.example.org/new.css';
+    expect(manager.details({secondRound: false})).toBeNull();
+    expect(mockDisposeModifier).toHaveBeenCalledTimes(1);
+    link.sheet = {cssRules: nextRules};
+    expect(manager.details({secondRound: false})).toEqual({rules: nextRules});
+    expect(mockDisposeModifier).toHaveBeenCalledTimes(1);
+
+    manager.destroy();
+    expect(mockDisposeModifier).toHaveBeenCalledTimes(2);
 });
 
 test('the standalone library can read an opaque sheet with its explicit fetch callback', async () => {

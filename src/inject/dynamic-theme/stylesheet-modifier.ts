@@ -31,6 +31,7 @@ interface ModifySheetOptions {
 interface StyleSheetModifier {
     modifySheet: (options: ModifySheetOptions) => void;
     shouldRebuildStyle: () => boolean;
+    dispose: () => void;
 }
 
 export interface CSSBuilder {
@@ -86,6 +87,16 @@ export function createStyleSheetModifier(): StyleSheetModifier {
     let wasRebuilt = false;
     function shouldRebuildStyle() {
         return hasNonLoadedLink && !wasRebuilt;
+    }
+
+    function clearVariableListeners() {
+        varTypeChangeCleaners.forEach((clear) => clear());
+        varTypeChangeCleaners.clear();
+    }
+
+    function dispose() {
+        renderId++;
+        clearVariableListeners();
     }
 
     function modifySheet(options: ModifySheetOptions) {
@@ -244,8 +255,7 @@ export function createStyleSheetModifier(): StyleSheetModifier {
             return group;
         }
 
-        varTypeChangeCleaners.forEach((clear) => clear());
-        varTypeChangeCleaners.clear();
+        clearVariableListeners();
 
         modRules.filter((r) => r).forEach(({selector, declarations, parentRule}) => {
             const group = getGroup(parentRule);
@@ -402,5 +412,5 @@ export function createStyleSheetModifier(): StyleSheetModifier {
         buildStyleSheet();
     }
 
-    return {modifySheet, shouldRebuildStyle};
+    return {modifySheet, shouldRebuildStyle, dispose};
 }

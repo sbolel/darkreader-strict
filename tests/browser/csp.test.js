@@ -63,6 +63,7 @@ test('Chrome MV3 enforces the extension connection policy', async (t) => {
         ['HTTPS fetch', 'https://csp-probe.invalid/'],
         ['WebSocket', 'wss://csp-probe.invalid/'],
         ['debug-watch WebSocket', 'ws://localhost:8890/'],
+        ['debug-log WebSocket', 'ws://localhost:9000/'],
     ];
     for (const [name, context] of [['popup', popup], ['service worker', worker]]) {
         for (const [transport, url] of attempts) {

@@ -4,7 +4,7 @@ import type {UserSettings} from '../definitions';
 import {isURLMatched} from '../utils/url';
 import {validateSettings} from '../utils/validation';
 
-import {readSyncStorage, readLocalSettings, writeSyncStorage, writeLocalStorage, writeLocalSettings, removeSyncStorage, removeLocalStorage} from './utils/extension-api';
+import {readSyncStorage, readLocalSettings, writeSyncStorage, writeLocalStorage, writeLocalSettings, removeSyncStorage, removeLegacyLocalSettings} from './utils/extension-api';
 import {logWarn} from './utils/log';
 
 
@@ -125,11 +125,23 @@ export default class UserStorage {
         return normalized;
     }
 
+    private static async cleanLocalSiteLists(): Promise<void> {
+        try {
+            await removeLegacyLocalSettings(LEGACY_SITE_LIST_KEYS);
+        } catch {
+            // Revisit schema-v2 profiles on the next load if cleanup was interrupted.
+            logWarn('Could not retire legacy local site-list settings');
+        }
+    }
+
     private static async migrateSiteLists(
         settings: UserSettings,
         local?: {present: Set<string>; unreadable: Set<string>},
     ): Promise<UserSettings> {
         if (settings.schemeVersion >= 2) {
+            if (local) {
+                await UserStorage.cleanLocalSiteLists();
+            }
             return settings;
         }
         const legacy = local ? await readLocalSettings(LEGACY_SITE_LIST_DEFAULTS) : null;
@@ -163,9 +175,7 @@ export default class UserStorage {
         const migrated = {schemeVersion: 2, ...replacement};
         if (local) {
             await writeLocalStorage(migrated);
-            if (hasLegacyLists) {
-                await removeLocalStorage(LEGACY_SITE_LIST_KEYS);
-            }
+            await UserStorage.cleanLocalSiteLists();
         } else {
             await writeSyncStorage(migrated);
             if (hasLegacyLists) {

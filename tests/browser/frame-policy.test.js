@@ -183,3 +183,66 @@ test('the allowed document has its fallback at first paint while the worker is d
     assert.equal(await page.evaluate(() => window.initialBackground), 'rgba(0, 0, 0, 0)');
     assert.equal(await page.evaluate(() => Boolean(document.querySelector('.darkreader'))), false);
 });
+
+
+test('numeric DNS names are themed while literal IPs stay free of fallback and renderer styling', {timeout: 30000}, async (t) => {
+    const {browser, workerTarget} = await loadChromeMV3Release(t);
+    const worker = await workerTarget.worker();
+    await worker.evaluate(() => {
+        globalThis.fixtureInjectionRequests = [];
+        chrome.runtime.onMessage.addListener((message, sender) => {
+            if (message.type === 'cs-bg-request-injection') {
+                globalThis.fixtureInjectionRequests.push(sender.url);
+            }
+        });
+    });
+    const page = await browser.newPage();
+    await page.emulateMediaFeatures([{name: 'prefers-color-scheme', value: 'dark'}]);
+    await page.evaluateOnNewDocument(() => {
+        const containsThemeStyle = (node) => node?.nodeType === Node.ELEMENT_NODE &&
+            (node.matches('.darkreader') || node.querySelector('.darkreader'));
+        window.fixtureStyleSeen = Boolean(containsThemeStyle(document.documentElement));
+        new MutationObserver((records) => {
+            if (records.some((record) => record.type === 'attributes' ||
+                [...record.addedNodes].some(containsThemeStyle))) {
+                window.fixtureStyleSeen = true;
+            }
+        }).observe(document, {subtree: true, childList: true, attributes: true, attributeFilter: ['data-darkreader-mode']});
+    });
+    const hosts = new Map([
+        ['https://10.example.org/', true],
+        ['https://192.168.example.org/', true],
+        ['http://10.13.14.15/', false],
+        ['http://[fd00::25]/', false],
+    ]);
+    await page.setRequestInterception(true);
+    page.on('request', (request) => request.respond(hosts.has(request.url()) ? {
+        status: 200, contentType: 'text/html', body: '<!doctype html><style>p {color: red}</style><p>Hostname fixture</p>',
+    } : {status: 404}));
+
+    for (const [url, enabled] of hosts) {
+        await page.goto(url);
+        await page.bringToFront();
+        if (enabled) {
+            await page.waitForFunction(() => getComputedStyle(document.querySelector('p')).color === 'rgb(255, 26, 26)',
+                {timeout: 5000});
+        } else {
+            const state = await page.evaluate(async () => {
+                await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+                return {styleSeen: window.fixtureStyleSeen, color: getComputedStyle(document.querySelector('p')).color};
+            });
+            assert.deepEqual(state, {styleSeen: false, color: 'rgb(255, 0, 0)'}, url);
+        }
+        const popupURL = await worker.evaluate(async () => {
+            await chrome.action.openPopup();
+            return chrome.runtime.getURL(chrome.runtime.getManifest().action.default_popup);
+        });
+        const target = await browser.waitForTarget((entry) => entry.type() === 'page' && entry.url() === popupURL);
+        const popup = await target.asPage();
+        const toggle = enabled ? '.site-toggle--active' : '.site-toggle--disabled';
+        await popup.waitForSelector(toggle, {timeout: 5000});
+        await popup.close();
+    }
+    const requests = await worker.evaluate(() => globalThis.fixtureInjectionRequests);
+    assert.deepEqual([...new Set(requests)].sort(), [...hosts].filter(([, enabled]) => enabled).map(([url]) => url).sort());
+});

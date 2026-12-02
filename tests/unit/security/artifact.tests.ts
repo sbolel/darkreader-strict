@@ -42,7 +42,7 @@ test('manifest confines scripts to the isolated world on permitted sites', () =>
             '*://*.1password.com/*', '*://*.bitwarden.com/*', '*://*.bitwarden.eu/*', '*://*.proton.me/pass/*',
             '*://*.dashlane.com/*', '*://accounts.google.com/*', '*://login.microsoftonline.com/*', '*://*.okta.com/*', '*://*.duosecurity.com/*',
         ]));
-        expect(script.exclude_globs).toEqual(expect.arrayContaining(['*://10.*/*', '*://192.168.*/*', '*://172.31.*/*', '*://[*']));
+        expect(script.exclude_globs).toEqual(['*://[*']);
         expect(script.js).toEqual(['inject/entry.js']);
     }
     expect(existsSync(rootPath(releaseDir, 'inject/proxy.js'))).toBe(false);
@@ -52,10 +52,15 @@ test('the release CSP permits only the UI resources the extension needs', () => 
     expect(manifest.content_security_policy).toEqual(prepareCSPMV3());
 });
 
-test('only debug watch and test builds allow their respective loopback WebSockets', () => {
+test('only debug watch, logging, and test modes allow their respective loopback WebSockets', () => {
     const result = execFileSync(process.execPath, ['--input-type=module', '-e', `
         import {patchManifest} from './tasks/bundle-manifest.js';
-        const builds = [[false, true, true], [true, false, false], [true, true, false], [true, false, true], [true, true, true]];
+        const builds = [
+            [false, true, true, 'info'], [true, false, false, 'info'],
+            [true, true, false], [true, false, true], [true, true, true],
+            ...['info', 'warn', 'assert'].map((level) => [true, true, false, level]),
+            [true, true, true, 'info'],
+        ];
         const directives = await Promise.all(builds.map(async (args) => {
             const {content_security_policy} = await patchManifest('chrome-mv3', ...args);
             return content_security_policy.extension_pages.split('; ').find((directive) => directive.startsWith('connect-src '));
@@ -68,6 +73,10 @@ test('only debug watch and test builds allow their respective loopback WebSocket
         'connect-src ws://localhost:8890',
         'connect-src ws://127.0.0.1:8894',
         'connect-src ws://localhost:8890 ws://127.0.0.1:8894',
+        'connect-src ws://localhost:8890 ws://localhost:9000',
+        'connect-src ws://localhost:8890 ws://localhost:9000',
+        'connect-src ws://localhost:8890 ws://localhost:9000',
+        'connect-src ws://localhost:8890 ws://127.0.0.1:8894 ws://localhost:9000',
     ]);
 });
 

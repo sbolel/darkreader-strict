@@ -10,6 +10,7 @@ import typescript from 'typescript';
 
 import {getDestDir, absolutePath} from './paths.js';
 import {PLATFORM} from './platform.js';
+import {PORT as LOG_PORT} from './log.js';
 import * as reload from './reload.js';
 import {getStrictSiteFixes, isSiteFixesFile} from './strict-site-fixes.js';
 const {PORT} = reload;
@@ -166,6 +167,7 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
                 __PORT__: watch ? String(PORT) : '-1',
                 __TEST__: test,
                 __WATCH__: watch,
+                __LOG_PORT__: String(LOG_PORT),
                 __LOG__: log ? `"${log}"` : false,
             }),
         ].filter(Boolean),
@@ -214,8 +216,8 @@ export function createBundleJSTask(jsEntries) {
         }
     };
 
-    /** @type {(changedFiles: string[], watcher: FSWatcher, platforms: any) => Promise<void>} */
-    const onChange = async (changedFiles, watcher, initialPlatforms) => {
+    /** @type {(changedFiles: string[], watcher: FSWatcher, platforms: any, options: Partial<Pick<TaskOptions, 'test' | 'log'>>) => Promise<void>} */
+    const onChange = async (changedFiles, watcher, initialPlatforms, {test, log}) => {
         /** @type {any} */
         let platforms = {};
         const connectedBrowsers = reload.getConnectedBrowsers();
@@ -237,7 +239,7 @@ export function createBundleJSTask(jsEntries) {
                 return entry.watchFiles?.includes(changed);
             });
         });
-        await bundleEachPlatform({platforms, debug: true, watch: true}, entries);
+        await bundleEachPlatform({platforms, debug: true, watch: true, test, log}, entries);
 
         const newWatchFiles = getRelevantWatchFiles();
         watcher.unwatch(

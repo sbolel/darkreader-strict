@@ -515,4 +515,62 @@ test('a missing pre-v2 fragment lets healthy settings load and defers retiring t
     expect(UserStorage.settings).toMatchObject({
         schemeVersion: 2, enabled: false, enabledFor: ['legacy-included.example.test'], disabledFor: excluded, theme: {contrast: 131},
     });
+    expect(local.records).not.toHaveProperty('siteListEnabled_0');
+});
+
+test.each([true, false])('local migration retires split pre-v2 site lists after saving the replacements (getKeys %s)', async (getKeys) => {
+    if (!getKeys) {
+        Object.assign(local, {getKeys: undefined});
+    }
+    Object.assign(local.records, legacySiteLists());
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({
+        schemeVersion: 2,
+        disabledFor: ['legacy-excluded-one.example.test', 'legacy-excluded-two.example.test'],
+        enabledFor: ['legacy-included.example.test'],
+    });
+    UserStorage.set({enabledFor: [], disabledFor: []});
+    await save();
+    expect(JSON.stringify(local.records)).not.toContain('legacy-');
+    for (const key of ['siteList', 'siteList_0', 'siteList_1', 'siteListEnabled', 'siteListEnabled_0', 'siteListEnabled_1', 'applyToListedOnly']) {
+        expect(local.records).not.toHaveProperty(key);
+    }
+    expect(local.records).toMatchObject({siteList_00: 'unrelated lookalike', worker_fixture: 'unrelated local record'});
+    expect(local.reads.includes(null)).toBe(false);
+});
+
+test('a failed local migration write preserves the sources and interrupted cleanup retries after load', async () => {
+    const original = legacySiteLists();
+    local.records = structuredClone(original);
+    local.failSet = true;
+    await expect(UserStorage.loadSettings()).rejects.toThrow('Could not write settings storage');
+    expect(local.records).toEqual(original);
+
+    local.failRemove = true;
+    await UserStorage.loadSettings();
+    const migrated = ['legacy-included.example.test'];
+    expect(UserStorage.settings.enabledFor).toEqual(migrated);
+    expect(local.records).toMatchObject({schemeVersion: 2, enabledFor: migrated, siteListEnabled_0: original.siteListEnabled_0});
+
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings.enabledFor).toEqual(migrated);
+    expect(local.records).not.toHaveProperty('siteListEnabled_0');
+    expect(local.records).not.toHaveProperty('siteList_1');
+    expect(local.records.siteList_00).toBe('unrelated lookalike');
+});
+
+test.each([true, false])('already-migrated local profiles retire orphan-only legacy fragments (getKeys %s)', async (getKeys) => {
+    if (!getKeys) {
+        Object.assign(local, {getKeys: undefined});
+    }
+    local.records = {
+        schemeVersion: 2,
+        siteList_0: 'legacy orphan',
+        siteListEnabled_1: 'another legacy orphan',
+        siteList_00: 'unrelated lookalike',
+        disabledFor: ['current.example.test'],
+    };
+    await UserStorage.loadSettings();
+    expect(local.records).toEqual({schemeVersion: 2, siteList_00: 'unrelated lookalike', disabledFor: ['current.example.test']});
 });

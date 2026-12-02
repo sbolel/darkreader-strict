@@ -1,11 +1,12 @@
 // @ts-check
+import {PORT as LOG_PORT} from './log.js';
 import {getDestDir, absolutePath} from './paths.js';
 import {PLATFORM} from './platform.js';
 import * as reload from './reload.js';
 import {createTask} from './task.js';
 import {readJSON, writeJSON} from './utils.js';
 
-export async function patchManifest(platform, debug, watch, test) {
+export async function patchManifest(platform, debug, watch, test, log = false) {
     const isMV2 = platform === PLATFORM.CHROMIUM_MV2 || platform === PLATFORM.CHROMIUM_MV2_PLUS;
     const isMV3 = platform === PLATFORM.CHROMIUM_MV3 || platform === PLATFORM.CHROMIUM_MV3_PLUS;
     const isPlus = platform === PLATFORM.CHROMIUM_MV2_PLUS || platform === PLATFORM.CHROMIUM_MV3_PLUS;
@@ -31,6 +32,7 @@ export async function patchManifest(platform, debug, watch, test) {
         const endpoints = [
             ...(watch ? [`ws://localhost:${reload.PORT}`] : []),
             ...(test ? ['ws://127.0.0.1:8894'] : []),
+            ...(watch && log ? [`ws://localhost:${LOG_PORT}`] : []),
         ];
         const policy = patched.content_security_policy.extension_pages;
         patched.content_security_policy = {
@@ -47,10 +49,10 @@ export async function patchManifest(platform, debug, watch, test) {
     return patched;
 }
 
-async function manifests({platforms, debug, watch, test}) {
+async function manifests({platforms, debug, watch, test, log}) {
     const enabledPlatforms = Object.values(PLATFORM).filter((platform) => platform !== PLATFORM.API && platforms[platform]);
     for (const platform of enabledPlatforms) {
-        const manifest = await patchManifest(platform, debug, watch, test);
+        const manifest = await patchManifest(platform, debug, watch, test, log);
         const destDir = getDestDir({debug, platform});
         await writeJSON(`${destDir}/manifest.json`, manifest);
     }
@@ -61,14 +63,14 @@ const bundleManifestTask = createTask(
     manifests,
 ).addWatcher(
     ['src/manifest.json', 'src/manifest-chrome-mv3.json', 'src/manifest-firefox.json', 'src/manifest-thunderbird.json'],
-    async (changedFiles, _, buildPlatforms) => {
+    async (changedFiles, _, buildPlatforms, {log, test = false}) => {
         const chrome = changedFiles.some((file) => file.endsWith('manifest.json'));
         const platforms = {};
         for (const platform of Object.values(PLATFORM)) {
             const changed = chrome || changedFiles.some((file) => file.endsWith(`manifest-${platform.replace('-plus', '')}.json`));
             platforms[platform] = changed && buildPlatforms[platform];
         }
-        await manifests({platforms, debug: true, watch: true, test: false});
+        await manifests({platforms, debug: true, watch: true, test, log});
         reload.reload({type: reload.FULL});
     },
 );

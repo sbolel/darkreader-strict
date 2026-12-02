@@ -150,9 +150,34 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     let isOverrideEmpty = true;
     const isAsyncCancelled = () => cancelAsyncOperations;
 
-    const sheetModifier = createStyleSheetModifier();
+    let sheetModifier = createStyleSheetModifier();
+    const link = isExtension && element instanceof HTMLLinkElement ? element : null;
+    let linkURL = link?.href;
+    let linkSourceVersion = 0;
+    let lastLinkSheet: CSSStyleSheet | null = null;
+    let staleLinkSheet: CSSStyleSheet | null = null;
+
+    function invalidateChangedSource() {
+        if (!link || link.href === linkURL) {
+            return;
+        }
+        linkURL = link.href;
+        linkSourceVersion++;
+        staleLinkSheet = lastLinkSheet;
+        sheetModifier.dispose();
+        sheetModifier = createStyleSheetModifier();
+        syncStylePositionWatcher?.stop();
+        syncStylePositionWatcher = null;
+        removeNode(syncStyle);
+        syncStyle = null;
+        isOverrideEmpty = true;
+        if (__PLUS__) {
+            removeExtendedOverrideSheet(element);
+        }
+    }
 
     const observer = new MutationObserver((mutations) => {
+        invalidateChangedSource();
         if (!isExtension && mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
             // Sometimes when <style> element text is too long, it
             // may still be loading and contain @import later.
@@ -203,6 +228,15 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function getRulesSync(): CSSRuleList | null {
         if (isExtension) {
+            invalidateChangedSource();
+            if (link) {
+                // A browser may still expose the retired sheet while its replacement loads.
+                const sheet = link.sheet;
+                if (!sheet || sheet === staleLinkSheet) {
+                    return null;
+                }
+                lastLinkSheet = sheet;
+            }
             // The browser checks origin access for each sheet, including its imports.
             return safeGetSheetRules();
         }
@@ -396,6 +430,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         }
 
         cancelAsyncOperations = false;
+        const sourceVersion = linkSourceVersion;
+        const sourceURL = linkURL;
+        const modifier = sheetModifier;
+        const isRenderCancelled = () => isAsyncCancelled() || sourceVersion !== linkSourceVersion || sourceURL !== link?.href;
 
         function removeCSSRulesFromSheet(sheet: CSSStyleSheet) {
             if (!sheet) {
@@ -444,18 +482,21 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         }
 
         function buildOverrides() {
+            if (isRenderCancelled()) {
+                return;
+            }
             const force = forceRenderStyle;
             forceRenderStyle = false;
-            sheetModifier.modifySheet({
+            modifier.modifySheet({
                 prepareSheet: prepareOverridesSheet,
                 sourceCSSRules: rules!,
                 theme,
                 ignoreImageAnalysis,
                 force,
-                isAsyncCancelled,
+                isAsyncCancelled: isRenderCancelled,
             });
-            isOverrideEmpty = __PLUS__ ? false : (!syncStyle!.sheet || syncStyle!.sheet!.cssRules.length === 0);
-            if (sheetModifier.shouldRebuildStyle()) {
+            isOverrideEmpty = !__PLUS__ && !syncStyle?.sheet?.cssRules.length;
+            if (modifier.shouldRebuildStyle()) {
                 // "update" function schedules rebuilding the style
                 // ideally to wait for link loading, because some sites put links any time,
                 // but it can be complicated, so waiting for document completion can do the trick
@@ -516,6 +557,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function destroy() {
         pause();
+        sheetModifier.dispose();
         corsCopies.delete(element);
         removeNode(syncStyle);
         loadingEnd();

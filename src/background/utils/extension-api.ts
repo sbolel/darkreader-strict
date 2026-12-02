@@ -406,6 +406,13 @@ export function removeLocalStorage(keys: string[]): Promise<void> {
     return removeItems(chrome.storage.local, keys);
 }
 
+export async function removeLegacyLocalSettings(keys: string[]): Promise<void> {
+    const area = chrome.storage.local;
+    const fragments = await legacyFragments(area, keys);
+    const roots = await getItems(area, keys);
+    await removeItems(area, [...Object.keys(roots), ...fragments]);
+}
+
 export async function getCommands(): Promise<chrome.commands.Command[]> {
     return new Promise<chrome.commands.Command[]>((resolve) => {
         if (!chrome.commands) {

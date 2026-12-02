@@ -17,12 +17,16 @@ test('Chrome MV3 themes readable rules without requesting a second copy of any s
     const site = 'https://page.example.org';
     const cdn = 'https://cdn.example.org';
     const delayedURL = `${site}/delayed.css`;
+    const firstSource = `${site}/first.css`;
+    const opaqueSource = `${cdn}/replacement.css`;
+    const lastSource = `${site}/last.css`;
     const html = `<!doctype html>
         <style>.inline { color: red }</style>
         <link rel="stylesheet" href="/parent.css">
         <link rel="stylesheet" href="${cdn}/opaque.css">
         <link rel="stylesheet" crossorigin="anonymous" href="${cdn}/readable.css">
-        <body>${['inline', 'parent', 'child', 'cors', 'opaque', 'opaque-import', 'delayed', 'sibling'].map((name) => `<p class="${name}">${name}</p>`).join('')}</body>`;
+        <link id="changing-sheet" rel="stylesheet" href="${firstSource}">
+        <body>${['inline', 'parent', 'child', 'cors', 'opaque', 'opaque-import', 'delayed', 'sibling', 'changing'].map((name) => `<p class="${name}">${name}</p>`).join('')}</body>`;
     const styles = new Map([
         [`${site}/parent.css`, `@import "/child.css"; @import "${cdn}/opaque-import.css"; .parent { color: red }`],
         [`${site}/child.css`, '.child { color: red }'],
@@ -30,6 +34,9 @@ test('Chrome MV3 themes readable rules without requesting a second copy of any s
         [`${cdn}/opaque.css`, '.opaque { color: red }'],
         [`${cdn}/opaque-import.css`, '.opaque-import { color: red }'],
         [delayedURL, '.delayed { color: red }'],
+        [firstSource, '.changing { color: red }'],
+        [opaqueSource, '.changing { color: green }'],
+        [lastSource, '.changing { color: red }'],
     ]);
 
     const page = await browser.newPage();
@@ -55,7 +62,7 @@ test('Chrome MV3 themes readable rules without requesting a second copy of any s
         return page.waitForFunction((names) => names.every((name) => getComputedStyle(document.querySelector(`.${name}`)).color === 'rgb(255, 26, 26)'), {}, classes);
     }
     await page.goto(`${site}/`);
-    await waitForThemedRules('inline', 'parent', 'child', 'cors');
+    await waitForThemedRules('inline', 'parent', 'child', 'cors', 'changing');
     for (const name of ['opaque', 'opaque-import']) {
         assert.equal(await page.$eval(`.${name}`, (el) => getComputedStyle(el).color), 'rgb(255, 0, 0)');
     }
@@ -72,6 +79,27 @@ test('Chrome MV3 themes readable rules without requesting a second copy of any s
     await waitForThemedRules('sibling');
     await delayedRequest.respond({status: 200, contentType: 'text/css', body: styles.get(delayedURL)});
     await waitForThemedRules('delayed');
+
+    async function switchSource(url) {
+        await page.evaluate((url) => new Promise((resolve, reject) => {
+            const link = document.getElementById('changing-sheet');
+            const timer = setTimeout(() => reject(new Error('Replacement stylesheet did not load')), 5000);
+            link.addEventListener('load', () => {
+                clearTimeout(timer);
+                resolve();
+            }, {once: true});
+            link.href = url;
+        }), url);
+    }
+
+    await switchSource(opaqueSource);
+    const opaqueColor = await page.$eval('.changing', async (element) => {
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return getComputedStyle(element).color;
+    });
+    assert.equal(opaqueColor, 'rgb(0, 128, 0)');
+    await switchSource(lastSource);
+    await waitForThemedRules('changing');
 
     assert.deepEqual(pageRequests.sort(), [...styles.keys()].map((url) => [url, 'stylesheet']).sort());
     assert.deepEqual(workerRequests, []);
