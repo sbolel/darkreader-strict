@@ -115,6 +115,7 @@ test('the worker embeds the same site fixes as the two packaged CSS configuratio
 test('the release content script omits the stylesheet fetch bridge and its cache', () => {
     const script = readArtifact('inject/index.js');
     expect(script).not.toMatch(/MessageTypeCStoBG\.FETCH\b|MessageTypeBGtoCS\.FETCH_RESPONSE\b|__darkreader__cssFetch_/);
+    expect(script).not.toMatch(/opaqueredirect|hasTooManyFailures|countRequestFailure/);
 });
 
 test('the Strict renderer omits whole-DOM SVG logo serialization and inversion', () => {

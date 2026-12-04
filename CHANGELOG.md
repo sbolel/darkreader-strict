@@ -1,3 +1,20 @@
+# 4.9.136 (December 3, 2026)
+
+- Check for theme meta tag before performing dark theme detection.
+- Optimized network request failures.
+- Fixed handling SVG images with XML declaration.
+- Fixed processing SVG attributes with CSS variables.
+- Fixed styling when there's an empty link element.
+- Fixed performance when tab was opened in background.
+- Fixed hanldling CSS variables defind later.
+
+### Dark Reader Strict (4.9.136)
+
+- Synced with upstream Dark Reader `v4.9.136` (`f75a4919`) with zero dependency changes.
+- Enabled standard HTTP cache reuse (`canUseDiskCache()`) for bounded same-origin image analysis in non-incognito tabs while enforcing `'no-store'` in incognito and standalone contexts.
+- Hardened `getOKResponse` to default omitted `forceCache` arguments to `'no-store'`, strip referrers on standalone `opaqueredirect` fallbacks, cancel rejected response streams, and enforce `shouldIgnoreCors` before MIME checks.
+- Kept background network transport deleted, extension stylesheet fetches disabled, and unused request-failure tracking stubbed out.
+
 # 4.9.135 (November 6, 2026)
 
 - Edge iOS: Update user interface.

@@ -97,6 +97,10 @@ export const isXMLHttpRequestSupported = typeof XMLHttpRequest === 'function';
 
 export const isFetchSupported = typeof fetch === 'function';
 
+export function canUseDiskCache(): boolean {
+    return isExtension && typeof chrome !== 'undefined' && chrome?.extension?.inIncognitoContext === false;
+}
+
 export const isCSSColorSchemePropSupported = __CHROMIUM_MV3__ || (() => {
     try {
         if (typeof document === 'undefined') {

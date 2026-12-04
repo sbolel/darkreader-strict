@@ -2,7 +2,7 @@ import type {Theme} from '../../definitions';
 import {forEach} from '../../utils/array';
 import {removeCSSComments} from '../../utils/css-text/css-text';
 import {loadAsText} from '../../utils/network';
-import {isShadowDomSupported, isSafari, isFirefox, isExtension} from '../../utils/platform';
+import {isShadowDomSupported, isSafari, isFirefox, isExtension, canUseDiskCache} from '../../utils/platform';
 import {getMatchesWithOffsets} from '../../utils/text';
 import {getAbsoluteURL, isRelativeHrefOnAbsolutePath} from '../../utils/url';
 import {readCSSFetchCache, writeCSSFetchCache} from '../cache';
@@ -664,7 +664,8 @@ async function loadText(url: string) {
     const parsedURL = new URL(url);
     let text: string;
     if (parsedURL.origin === location.origin) {
-        text = await loadAsText(url, 'text/css', location.origin);
+        const forceCache = canUseDiskCache();
+        text = await loadAsText(url, 'text/css', location.origin, forceCache);
     } else {
         text = await bgFetch({url, responseType: 'text', mimeType: 'text/css', origin: location.origin});
     }
