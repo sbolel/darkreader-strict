@@ -1,6 +1,5 @@
 import {isFirefox} from './platform';
 import {isLocalHostname} from './sensitive-url';
-import {getDuration} from './time';
 
 declare const __TEST__: boolean;
 
@@ -11,7 +10,7 @@ declare global {
 }
 
 async function getOKResponse(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<Response> {
-    const cache: RequestCache = forceCache === false ? 'no-store' : 'force-cache';
+    const cache: RequestCache = forceCache === true ? 'force-cache' : 'no-store';
     const sameOrigin = origin && url.startsWith(`${origin}/`);
     const credentials = sameOrigin ? undefined : 'omit';
     const redirect = mimeType === 'text/css' ? (isFirefox && sameOrigin ? 'manual' : undefined) : 'error';
@@ -33,7 +32,7 @@ async function getOKResponse(url: string, mimeType?: string, origin?: string, fo
             {
                 cache,
                 credentials: 'omit',
-                referrer: origin,
+                referrerPolicy: 'no-referrer',
             },
         );
     }
@@ -43,16 +42,19 @@ async function getOKResponse(url: string, mimeType?: string, origin?: string, fo
         return response;
     }
 
-    const contentType = response.headers.get('Content-Type');
-    if (mimeType && !(contentType === mimeType || contentType?.startsWith(`${mimeType};`))) {
-        throw new Error(`Mime type mismatch when loading ${url}`);
-    }
-
-    if (response.redirected && response.url && shouldIgnoreCors(new URL(response.url))) {
+    if (response.redirected && (!response.url || shouldIgnoreCors(new URL(response.url)))) {
+        void response.body?.cancel().catch(() => {});
         throw new Error('Cross-origin limit reached');
     }
 
+    const contentType = response.headers.get('Content-Type');
+    if (mimeType && !(contentType === mimeType || contentType?.startsWith(`${mimeType};`))) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`Mime type mismatch when loading ${url}`);
+    }
+
     if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
         throw new Error(`Unable to load ${url} ${response.status} ${response.statusText}`);
     }
 
@@ -85,46 +87,11 @@ export async function loadAsText(url: string, mimeType?: string, origin?: string
     return await response.text();
 }
 
-const FAILURE_THRESHOLD = 16;
-const FAILURE_TTL = getDuration({minutes: 10});
-const MAX_FAILURE_ORIGINS = 64;
-const failureRecords = new Map<string, {count: number; expires: number}>();
-
-export function hasTooManyFailures(origin: string): boolean {
-    const record = failureRecords.get(origin);
-    if (!record) {
-        return false;
-    }
-    if (Date.now() > record.expires) {
-        failureRecords.delete(origin);
-        return false;
-    }
-    return record.count >= FAILURE_THRESHOLD;
+export function hasTooManyFailures(_origin: string): boolean {
+    return false;
 }
 
-export function countRequestFailure(origin: string): void {
-    if (!origin || (typeof chrome !== 'undefined' && chrome?.extension?.inIncognitoContext === true)) {
-        return;
-    }
-    const now = Date.now();
-    const existing = failureRecords.get(origin);
-    if (existing) {
-        failureRecords.delete(origin);
-    } else if (failureRecords.size >= MAX_FAILURE_ORIGINS) {
-        for (const [key, record] of failureRecords) {
-            if (now > record.expires) {
-                failureRecords.delete(key);
-            }
-        }
-        if (failureRecords.size >= MAX_FAILURE_ORIGINS) {
-            const oldest = failureRecords.keys().next().value;
-            if (oldest !== undefined) {
-                failureRecords.delete(oldest);
-            }
-        }
-    }
-    const count = existing && now <= existing.expires ? existing.count + 1 : 1;
-    failureRecords.set(origin, {count, expires: now + FAILURE_TTL});
+export function countRequestFailure(_origin: string): void {
 }
 
 const MAX_CORS_HOSTS = 16;

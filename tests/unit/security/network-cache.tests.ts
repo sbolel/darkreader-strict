@@ -3,7 +3,8 @@ import type * as Network from '../../../src/utils/network';
 const originalChrome = Object.getOwnPropertyDescriptor(globalThis, 'chrome');
 
 afterEach(() => {
-    Object.assign(globalThis, {__CHROMIUM_MV3__: false});
+    Object.assign(globalThis, {__CHROMIUM_MV3__: false, __FIREFOX_MV2__: false, __TEST__: true});
+    jest.restoreAllMocks();
     if (originalChrome) {
         Object.defineProperty(globalThis, 'chrome', originalChrome);
     } else {
@@ -31,69 +32,63 @@ test.each([
     });
 });
 
-describe('request failure tracking', () => {
+describe('network cache, redirect, and failure-tracker hardening', () => {
     const origin = 'https://page.example.org';
     let network: typeof Network;
 
-    function recordFailures(origin: string, count: number) {
-        for (let i = 0; i < count; i++) {
-            network.countRequestFailure(origin);
-        }
-    }
-
-    beforeEach(async () => {
-        jest.useFakeTimers({now: 0});
-        Object.assign(globalThis, {__CHROMIUM_MV3__: true, chrome: {extension: {inIncognitoContext: false}}});
+    async function loadNetwork(globals: Record<string, unknown> = {}) {
+        Object.assign(globalThis, globals);
         await jest.isolateModulesAsync(async () => {
             network = await import('../../../src/utils/network');
         });
+    }
+
+    test.each([
+        {label: 'omitted forceCache', forceCache: undefined, expected: 'no-store'},
+        {label: 'explicit false', forceCache: false, expected: 'no-store'},
+        {label: 'explicit true', forceCache: true, expected: 'force-cache'},
+    ])('defaults getOKResponse cache to $expected for $label', async ({forceCache, expected}) => {
+        await loadNetwork();
+        const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response('body { color: black; }', {headers: {'Content-Type': 'text/css'}}),
+        );
+        await expect(network.loadAsText(`${origin}/app.css`, 'text/css', origin, forceCache)).resolves.toContain('color');
+        expect(fetch).toHaveBeenCalledWith(`${origin}/app.css`, expect.objectContaining({cache: expected}));
     });
 
-    afterEach(() => jest.useRealTimers());
+    test('omits referrer and blocks unsafe redirect targets before MIME inspection on Firefox opaqueredirect', async () => {
+        await loadNetwork({__FIREFOX_MV2__: true, __TEST__: false});
+        const opaque = Object.defineProperty(new Response(null), 'type', {value: 'opaqueredirect'});
+        const cancel = jest.fn(() => Promise.resolve());
+        const redirected = Object.defineProperties(
+            new Response(new ReadableStream<Uint8Array>({cancel}), {headers: {'Content-Type': 'text/html'}}),
+            {
+                redirected: {value: true},
+                url: {value: 'http://localhost/app.css'},
+            },
+        );
+        const fetch = jest.spyOn(globalThis, 'fetch');
+        fetch.mockResolvedValueOnce(opaque).mockResolvedValueOnce(redirected);
 
-    test('ignores failures recorded in incognito', () => {
-        Object.assign(globalThis, {chrome: {extension: {inIncognitoContext: true}}});
-        recordFailures(origin, 16);
-        expect(network.hasTooManyFailures(origin)).toBe(false);
-
-        Object.assign(globalThis, {chrome: {extension: {inIncognitoContext: false}}});
-        network.countRequestFailure(origin);
-        expect(network.hasTooManyFailures(origin)).toBe(false);
+        await expect(network.loadAsText(`${origin}/app.css`, 'text/css', origin)).rejects.toThrow('Cross-origin limit reached');
+        expect(fetch).toHaveBeenNthCalledWith(1, `${origin}/app.css`, expect.objectContaining({
+            cache: 'no-store',
+            redirect: 'manual',
+            referrer: origin,
+        }));
+        expect(fetch).toHaveBeenNthCalledWith(2, `${origin}/app.css`, {
+            cache: 'no-store',
+            credentials: 'omit',
+            referrerPolicy: 'no-referrer',
+        });
+        expect(cancel).toHaveBeenCalledTimes(1);
     });
 
-    test('trips on the sixteenth failure for an origin', () => {
-        recordFailures(origin, 15);
-        expect(network.hasTooManyFailures(origin)).toBe(false);
-
-        network.countRequestFailure(origin);
-        expect(network.hasTooManyFailures(origin)).toBe(true);
-        expect(network.hasTooManyFailures('https://other.example.org')).toBe(false);
-    });
-
-    test('expires failures ten minutes after the last failure', () => {
-        const tenMinutes = 10 * 60 * 1000;
-        recordFailures(origin, 15);
-        jest.advanceTimersByTime(1000);
-        network.countRequestFailure(origin);
-
-        jest.advanceTimersByTime(tenMinutes - 1);
-        expect(network.hasTooManyFailures(origin)).toBe(true);
-
-        jest.advanceTimersByTime(2);
-        expect(network.hasTooManyFailures(origin)).toBe(false);
-        network.countRequestFailure(origin);
-        expect(network.hasTooManyFailures(origin)).toBe(false);
-    });
-
-    test('evicts the oldest record when a sixty-fifth origin is added', () => {
-        const origins = Array.from({length: 64}, (_, index) => `https://site-${index}.example.org`);
-        for (const siteOrigin of origins) {
-            recordFailures(siteOrigin, 16);
+    test('keeps request failure tracking stubbed as a no-op', async () => {
+        await loadNetwork({__CHROMIUM_MV3__: true, chrome: {extension: {inIncognitoContext: false}}});
+        for (let i = 0; i < 32; i++) {
+            network.countRequestFailure(origin);
         }
-        expect(origins.filter(network.hasTooManyFailures)).toEqual(origins);
-
-        recordFailures(origin, 16);
-        expect(network.hasTooManyFailures(origin)).toBe(true);
-        expect(origins.filter(network.hasTooManyFailures)).toEqual(origins.slice(1));
+        expect(network.hasTooManyFailures(origin)).toBe(false);
     });
 });

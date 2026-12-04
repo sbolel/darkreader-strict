@@ -4,7 +4,7 @@ Dark Reader Strict can start and generate themes offline. It ships its site fixe
 
 ## Upstream security baseline
 
-The branch starts at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`) and is synchronized through `v4.9.136` (`f75a4919d79e038b90f51ec8baefe2a9fbcd7cb5`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
 
 ## Controls and trade-offs
 
@@ -15,7 +15,7 @@ The branch starts at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb5
 | Privileged stylesheet requests | The worker rejects every stylesheet request before DNS resolution, including requests for the sender's own origin. An older content script in a permitted document receives an error with its request ID. | A page cannot induce a privileged stylesheet connection or receive response bytes through the worker. |
 | Stylesheet access in the document | The isolated content script reads the CSS object model (CSSOM), including readable `@import` rules. Chrome enforces access on each sheet. | Inline, same-origin and CORS-readable rules can be themed. Inaccessible sheets and imports keep the site's styling, which can leave parts of a page light. |
 | Extension CSP | Chrome enforces `default-src 'none'` and `connect-src 'none'`. The UI can load packaged scripts, styles, fonts, and images, plus data images. Frames, embedded objects, child workers, forms, and changes to the document base are denied. | Popup messaging, packaged icons and fonts, and local settings downloads work offline. Visited pages load their own resources under their own policies. [Chrome extension CSP](https://developer.chrome.com/docs/extensions/reference/manifest/content-security-policy) · [CSP connection directive](https://www.w3.org/TR/CSP3/#directive-connect-src) |
-| Image analysis | The renderer accepts inline or same-origin images. Direct reads omit credentials, reject redirects and enforce an image MIME and a 512 KiB streaming limit. Each document permits eight concurrent analyses, with a five-second deadline and cancellation on teardown. The renderer checks dimensions before allocating pixel buffers and keeps recent results in bounded, isolated memory. | Large, unsupported or slow images keep their page styling. Reloading a document starts a fresh cache. Page session storage cannot provide image metadata to the renderer. |
+| Image analysis | The renderer accepts inline or same-origin images. Direct reads use Chrome's HTTP cache only outside incognito, omit credentials, reject redirects and enforce an image MIME and a 512 KiB streaming limit. Each document permits eight concurrent analyses, with a five-second deadline and cancellation on teardown. The renderer checks dimensions before allocating pixel buffers and keeps recent results in bounded, isolated memory. | Large, unsupported or slow images keep their page styling. Reloading a document starts a fresh cache. Page session storage cannot provide image metadata to the renderer. |
 | Isolated execution | The release ships no page-world proxy. All programmatic injections target a browser-issued document ID in the isolated world. Theme updates use DOM observation and the existing animation-frame checks for ordinary and adopted stylesheets. | Closed shadow roots and some CSSOM edits, including replacements that preserve rule counts, can escape detection. Polling can cost more than proxy notifications. |
 | Sensitive documents | The isolated bootstrap inspects the full ancestor chain. An ancestor on a path-sensitive origin needs a readable, observable permitted path. The worker validates the tab, sender and exact document, and each injected bundle rechecks the document before initialization. A protected route revokes the theme in affected descendants. | Vaults, login pages, local hosts and descendants whose sensitive ancestry cannot be verified keep their own appearance. Permitted sibling frames continue working. Site lists and the protected-pages toggle cannot override the policy. |
 | Stored settings and UI messages | Chrome restricts local and sync storage to trusted extension contexts during worker startup. The worker, import and export paths project data onto the public settings schema. Firefox-family UI ports check the extension ID, exact UI URL and accepted operation before dispatch. | Importing a settings file preserves worker-owned records. Validation diagnostics identify fields and reasons. Isolated content scripts receive their theme through extension messaging. |
@@ -65,34 +65,36 @@ The native suite uses disposable profiles with DNS disabled. It exercises the to
 
 The tagged workflow runs style, unit, build and browser checks with read-only repository access. It verifies the ZIP against the tested files and makes only `darkreader-chrome-mv3.zip` available to the publishing job. That job requires successful verification on a version tag, checks the downloaded ZIP's SHA-256, and publishes that one file. Dependency installation and builds run in the read-only job. Manual workflow runs produce a verification artifact.
 
-## Rebase onto a future upstream release
+## Sync with a future upstream release
 
-Run this from a clean checkout. The commands verify the upstream remote, select the newest stable three-part version tag advertised by upstream, retain a local backup branch, and replay the fork commits. The backup branch remains available for comparing the result.
+Run this from a clean checkout. The commands verify the upstream remote, select the newest stable three-part version tag advertised by upstream, create a `sync/<tag>` branch from `main`, and merge the upstream release without fast-forwarding. Querying `git tag --merged HEAD` instead of `--first-parent` detects upstream release tags reachable through the second parent of prior sync merges.
 
 ```sh
 (
     set -eu
     test -z "$(git status --porcelain)"
-    git switch feat/strict-hardening
-    test "$(git remote get-url upstream)" = "https://github.com/darkreader/darkreader.git"
+    git switch main
+    case "$(git remote get-url upstream)" in
+        https://github.com/darkreader/darkreader|https://github.com/darkreader/darkreader.git|git@github.com:darkreader/darkreader.git) ;;
+        *) echo "Unexpected upstream remote URL" >&2; exit 1 ;;
+    esac
     git fetch upstream --tags
-    old_base=$(git describe --first-parent --tags --abbrev=0 --match 'v[0-9]*' HEAD)
+    old_base=$(git tag --merged HEAD --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n 1)
     new_base=$(git ls-remote --refs --tags --sort=-version:refname upstream |
         awk '$2 ~ /^refs\/tags\/v[0-9]+\.[0-9]+\.[0-9]+$/ {sub("^refs/tags/", "", $2); print $2; exit}')
+    test -n "$old_base"
     test -n "$new_base"
     if test "$old_base" = "$new_base"; then
-        echo "Already based on $new_base"
+        echo "Already synced with $new_base"
         exit 0
     fi
     git merge-base --is-ancestor "$old_base" "$new_base"
-    git merge-base --is-ancestor v4.9.135 "$new_base"
-    backup="backup/strict-before-$new_base"
-    git branch "$backup" HEAD
-    git rebase --keep-empty --onto "$new_base" "$old_base" feat/strict-hardening
-    git range-diff "$old_base..$backup" "$new_base..HEAD"
+    git merge-base --is-ancestor v4.9.136 "$new_base"
+    git switch -c "sync/$new_base" main
+    git merge --no-ff "$new_base"
 )
 ```
 
-If a conflict occurs, inspect `git status` and the affected upstream change. After resolving each file, stage it with `git add -- <resolved-file>` and run `git rebase --continue`. To return to the original branch state during a conflict, run `git rebase --abort`.
+If a conflict occurs, inspect `git status` and the affected upstream change (`git log --oneline "$old_base..$new_base"`). Preserve Strict choke points (deleted background network transport, disabled extension stylesheet fetch, bounded same-origin image reads, and isolated-world policy), stage each resolved file with `git add -- <resolved-file>`, and run `git merge --continue`. To return to the pre-merge state during a conflict, run `git merge --abort`.
 
-After a successful rebase, run the build, browser and archive verification commands above. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.
+After a successful merge, run the build, browser and archive verification commands above before opening a pull request against `main`. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.
