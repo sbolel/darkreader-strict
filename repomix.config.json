@@ -1,0 +1,49 @@
+{
+  "input": {
+    "include": [
+      "README.md",
+      "CHANGELOG.md",
+      "CODE_OF_CONDUCT.md",
+      "CONTRIBUTING.md",
+      "LICENSE",
+      "SECURITY.md",
+      "SECURITY_HARDENING.md",
+      ".gitattributes",
+      ".gitignore",
+      ".npmignore",
+      ".github/**",
+      "docs/**",
+      "integrity/**",
+      "src/**",
+      "tasks/**",
+      "tests/**",
+      "package.json",
+      "package-lock.json",
+      "eslint.config.js",
+      "eslint-plugin-local.js",
+      "index.d.ts"
+    ],
+    "ignore": [
+      "node_modules/**",
+      "build/**",
+      "coverage/**",
+      "tests/**/coverage/**",
+      "src/plus/**",
+      "darkreader.js",
+      "darkreader.mjs",
+      "*.log",
+      ".eslintcache",
+      ".DS_Store",
+      "repomix-*.md"
+    ]
+  },
+  "output": {
+    "filePath": "repomix-darkreader.md",
+    "style": "markdown",
+    "removeComments": false,
+    "removeEmptyLines": false
+  },
+  "security": {
+    "enableSecurityCheck": true
+  }
+}
