@@ -98,3 +98,39 @@ Run this from a clean checkout. The commands verify the upstream remote, select 
 If a conflict occurs, inspect `git status` and the affected upstream change (`git log --oneline "$old_base..$new_base"`). Preserve Strict choke points (deleted background network transport, disabled extension stylesheet fetch, bounded same-origin image reads, and isolated-world policy), stage each resolved file with `git add -- <resolved-file>`, and run `git merge --continue`. To return to the pre-merge state during a conflict, run `git merge --abort`.
 
 After a successful merge, run the build, browser and archive verification commands above before opening a pull request against `main`. Review new network entry points, injection registrations, manifest transformations and permissions when updating the policy tests.
+
+### Merge the sync PR
+
+Review the PR against `main` and confirm the checks pass at the head you intend to merge. Use **Create a merge commit** on GitHub. The merge commit preserves both histories, so the original upstream tag stays reachable from `main`.
+
+Reserve the PR-only bypass for a sync that **Require signed commits** blocks because it imports unsigned commits from the original upstream tag. Confirm that each unsigned commit belongs to that tag's history, that fork-authored commits have verified signatures, and that signing is the only blocker. Keep the upstream commit IDs and tag intact. The bypass is assigned to `sbolel` on the signing ruleset. [Main — signed commits](https://github.com/sbolel/darkreader-strict/rules/28726150)
+
+To use the bypass from the CLI, authenticate as `sbolel` and use the standard PR merge endpoint. Substitute the sync PR number and the full head SHA you reviewed. The SHA check prevents a merge if the PR head changed. GitHub applies the account's configured ruleset bypass to the PR merge. [GitHub merge endpoint](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request)
+
+```sh
+(
+    set -eu
+    sync_pr='PR_NUMBER'
+    sync_head='REVIEWED_FULL_HEAD_SHA'
+    test "$(gh api user --jq .login)" = sbolel
+    gh api --method PUT "repos/sbolel/darkreader-strict/pulls/$sync_pr/merge" \
+        -f merge_method=merge -f "sha=$sync_head" --jq '{merged, sha, message}'
+)
+```
+
+### Verify the upstream tag after merging
+
+Set `sync_tag` to the release merged by the PR. This check fetches the fork's current `main`, confirms the local tag still matches the upstream tag ref, and verifies that the tag's commit is an ancestor of `origin/main`. A successful run prints the tag name.
+
+```sh
+(
+    set -eu
+    sync_tag='vX.Y.Z'
+    git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+    upstream_ref=$(git ls-remote --exit-code --refs upstream "refs/tags/$sync_tag")
+    upstream_tag_oid=$(printf '%s\n' "$upstream_ref" | cut -f1)
+    test "$(git rev-parse --verify "refs/tags/$sync_tag")" = "$upstream_tag_oid"
+    git merge-base --is-ancestor "refs/tags/${sync_tag}^{commit}" refs/remotes/origin/main
+    git tag --merged refs/remotes/origin/main --list "$sync_tag"
+)
+```
