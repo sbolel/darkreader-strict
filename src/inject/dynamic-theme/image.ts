@@ -3,7 +3,7 @@ import {getSVGFilterMatrixValue} from '../../generators/svg-filter';
 import {getSRGBLightness} from '../../utils/color';
 import type {RGBA} from '../../utils/color';
 import {callFetchMethod, hasFetchMethod} from '../../utils/library-fetch';
-import {isExtension} from '../../utils/platform';
+import {canUseDiskCache, isExtension} from '../../utils/platform';
 import {logWarn} from '../utils/log';
 
 import {getRasterSize, MAX_IMAGE_BYTES, readImageBytes, readInlineImage, toImageDataURL} from './image-data';
@@ -127,6 +127,7 @@ async function fetchLibraryImage(url: string, signal: AbortSignal): Promise<Resp
 async function fetchImage(url: string, signal: AbortSignal) {
     const response = !isExtension && new URL(url).origin !== location.origin ?
         await fetchLibraryImage(url, signal) : await fetch(url, {
+            cache: canUseDiskCache() ? 'default' : 'no-store',
             mode: 'same-origin',
             credentials: 'omit',
             referrerPolicy: 'no-referrer',
