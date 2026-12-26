@@ -4,7 +4,11 @@ Dark Reader Strict can start and generate themes offline. It ships its site fixe
 
 ## Upstream security baseline
 
-The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`) and is synchronized through `v4.9.136` (`f75a4919d79e038b90f51ec8baefe2a9fbcd7cb5`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`) and is synchronized through `v4.9.138` (`ea142c7a5029df3fa38110c35a43539a3d126cf0`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+
+The 4.9.137 and 4.9.138 updates preserve the fork’s generation-based storage protocol. A failed sync save falls back to local storage even if unrelated settings changed during the write. A newer explicit sync preference takes precedence. The shared request helper defaults to `no-store`. Cache use requires an explicit request and a verified same-origin HTTP(S) URL. In an extension it also requires a known non-private context. Opaque redirect retries stay uncached.
+
+Packaged selector lists for inversion, ignored inline styles and detector hints are checked at build time. The new color fixes constrain palette substitutions to color properties or gradient stops. The Chrome release check selects the exact extension worker for the installed ID.
 
 ## Controls and trade-offs
 
@@ -89,7 +93,7 @@ Run this from a clean checkout. The commands verify the upstream remote, select 
         exit 0
     fi
     git merge-base --is-ancestor "$old_base" "$new_base"
-    git merge-base --is-ancestor v4.9.136 "$new_base"
+    git merge-base --is-ancestor v4.9.138 "$new_base"
     git switch -c "sync/$new_base" main
     git merge --no-ff "$new_base"
 )
