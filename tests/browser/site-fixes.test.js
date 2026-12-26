@@ -100,3 +100,10 @@ test('packaged Strict corrections for dim.*', async () => {
     assert.ok(block.includes('background-color:var(--darkreader-background-6e2029,var(--darkreader-neutral-background))'));
     assert.ok(block.includes('background-image:none'));
 });
+
+test('packaged Strict corrections for edu.tbank-online.com', async () => {
+    const block = await packagedFix('edu.tbank-online.com');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('edu.tbank.ru'));
+    assert.ok(block.includes('.t-root-content{background-color:${white};background-image:none}'));
+});
