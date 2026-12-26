@@ -616,3 +616,30 @@ test.each([true, false])('cleanup ignores malformed prior counts and retries fai
         expect(sync.records.enabledFor_00).toBe('unrelated');
     }
 });
+
+test('an incomplete modern list defers legacy migration and survives a failed unrelated save', async () => {
+    const original = {
+        ...legacySiteLists(), disabledFor: ['healthy.example.test'],
+        enabledFor: {__meta_split_count: 2}, enabledFor_0: '["late.',
+    };
+    local.records = structuredClone(original);
+    const remove = jest.spyOn(local, 'remove');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings.disabledFor).toEqual(original.disabledFor);
+    expect(local.reads).not.toContain(null);
+    expect(local.records).toEqual(original);
+
+    UserStorage.set({enabled: false});
+    local.failSet = true;
+    const failure = expect(UserStorage.saveSettings()).rejects.toThrow('Could not write settings storage');
+    await jest.advanceTimersByTimeAsync(1000);
+    await failure;
+    expect(remove).not.toHaveBeenCalled();
+    expect(local.records).toEqual(original);
+
+    local.records.enabledFor_1 = 'example.test"]';
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({schemeVersion: 2, enabledFor: ['late.example.test'], disabledFor: original.disabledFor});
+    expect(local.records.siteList).toBeUndefined();
+});
