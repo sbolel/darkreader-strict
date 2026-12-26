@@ -11,6 +11,7 @@ const valueFunctions = new Set([
     'repeating-radial-gradient', 'rgb', 'rgba', 'saturate', 'sepia', 'translate', 'translatex', 'translatey', 'var',
 ]);
 const groupingRules = new Set(['container', 'keyframes', '-webkit-keyframes', 'layer', 'media', 'supports']);
+const selectorCommands = new Set(['INVERT', 'IGNORE INLINE STYLE', 'TARGET', 'MATCH']);
 const colorTemplate = /^\s*(?:#[a-f\d]{3,8}|[a-z]+|(?:rgba?|hsla?|oklab|oklch)\([\d\s.%/,+-]+\))\s*$/i;
 
 function isOfflineDeclaration(node) {
@@ -64,7 +65,23 @@ function filterCSS(css) {
 export function getStrictSiteFixes(source) {
     // Site-fix files contain URL patterns and selector lists as well as CSS commands.
     const sections = source.split(/^([A-Z]+(?:[ \t]+[A-Z]+){0,2}|={2,})\r?$/m);
+    let line = sections[0].split('\n').length;
     for (let i = 1; i < sections.length; i += 2) {
+        const lines = sections[i + 1].split('\n');
+        if (selectorCommands.has(sections[i])) {
+            for (const [offset, text] of lines.entries()) {
+                const selector = text.trim();
+                if (!selector) {
+                    continue;
+                }
+                try {
+                    parse(selector, {context: 'selectorList'});
+                } catch (error) {
+                    throw new Error(`Invalid ${sections[i]} selector on line ${line + offset}: ${selector} (${error.message})`, {cause: error});
+                }
+            }
+        }
+        line += lines.length - 1;
         if (sections[i] === 'CSS') {
             sections[i + 1] = `\n${filterCSS(sections[i + 1])}\n\n`;
         }
@@ -73,5 +90,5 @@ export function getStrictSiteFixes(source) {
 }
 
 export function isSiteFixesFile(path) {
-    return ['dynamic-theme-fixes.config', 'inversion-fixes.config'].includes(basename(path));
+    return ['dynamic-theme-fixes.config', 'inversion-fixes.config', 'detector-hints.config'].includes(basename(path));
 }

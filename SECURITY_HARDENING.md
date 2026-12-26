@@ -4,7 +4,11 @@ Dark Reader Strict can start and generate themes offline. It ships its site fixe
 
 ## Upstream security baseline
 
-The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`) and is synchronized through `v4.9.136` (`f75a4919d79e038b90f51ec8baefe2a9fbcd7cb5`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7`) and is synchronized through `v4.9.138` (`ea142c7a5029df3fa38110c35a43539a3d126cf0`). Its history includes `v4.9.117`, which fixed local stylesheet disclosure, and `v4.9.128`, which includes the bitmap disclosure fix for Chrome. [Upstream stylesheet advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-x369-mcw8-8rvj) · [Upstream bitmap advisory](https://github.com/darkreader/darkreader/security/advisories/GHSA-jh5x-rphw-x532)
+
+The 4.9.137 and 4.9.138 updates preserve the fork’s generation-based storage protocol. A failed sync save falls back to local storage even if unrelated settings changed during the write. A newer explicit sync preference takes precedence. The shared request helper defaults to `no-store`. Cache use requires an explicit request and a verified same-origin HTTP(S) URL. In an extension it also requires a known non-private context. Opaque redirect retries stay uncached.
+
+Packaged selector lists for inversion, ignored inline styles and detector hints are checked at build time. The new color fixes constrain palette substitutions to color properties or gradient stops. The Chrome release check selects the exact extension worker for the installed ID.
 
 ## Controls and trade-offs
 
@@ -19,7 +23,7 @@ The fork started at Dark Reader `v4.9.135` (`dbf2a1029131280d9dab21ed29f1dfdeb51
 | Isolated execution | The release ships no page-world proxy. All programmatic injections target a browser-issued document ID in the isolated world. Theme updates use DOM observation and the existing animation-frame checks for ordinary and adopted stylesheets. | Closed shadow roots and some CSSOM edits, including replacements that preserve rule counts, can escape detection. Polling can cost more than proxy notifications. |
 | Sensitive documents | The isolated bootstrap inspects the full ancestor chain. An ancestor on a path-sensitive origin needs a readable, observable permitted path. The worker validates the tab, sender and exact document, and each injected bundle rechecks the document before initialization. A protected route revokes the theme in affected descendants. | Vaults, login pages, local hosts and descendants whose sensitive ancestry cannot be verified keep their own appearance. Permitted sibling frames continue working. Site lists and the protected-pages toggle cannot override the policy. |
 | Stored settings and UI messages | Chrome restricts local and sync storage to trusted extension contexts during worker startup. The worker, import and export paths project data onto the public settings schema. Firefox-family UI ports check the extension ID, exact UI URL and accepted operation before dispatch. | Importing a settings file preserves worker-owned records. Validation diagnostics identify fields and reasons. Isolated content scripts receive their theme through extension messaging. |
-| Large synchronized settings | Sync writes each changed setting and its uniquely named fragments together. After a successful save, the worker lists fragments for the saved fields, rereads their current records, and removes obsolete fragments. Reads check both byte limits and fragment counts. | Site lists remain arrays in memory, local fallback and backup files. A later save also removes fragments left by competing writes from another profile. |
+| Large synchronized settings | Sync publishes each changed setting and its uniquely named fragments together. The worker remembers generations this profile published or replaced and checks the current records before removal. Reads bound bytes and fragment counts. | A delayed record can still find its fragments. Unrecognized fragments may consume sync quota. Site lists stay arrays in memory, local fallback and backups. |
 | Font and alarm permissions | Font choices come from a fixed list. The release registers no periodic wake, network-cache or news alarms. One-shot alarms serve enabled time or sunrise/sunset automation. Missing alarm APIs are tolerated. | Font choices do not reveal installed fonts. Scheduled transitions depend on Chrome's alarms API. |
 
 The vault list covers 1Password, Bitwarden (.com and .eu), Dashlane, the Proton Pass host and `/pass` routes on Proton domains. The login list covers Google Accounts, Microsoft Online login, Okta and Duo Security. A cross-origin iframe below a path-sensitive Proton ancestor stays unthemed because Chrome exposes only the ancestor origin. A same-origin descendant can theme when it can read the full path and observe navigation. After revocation, a full navigation or reload starts a fresh eligibility check. [Chrome match patterns](https://developer.chrome.com/docs/extensions/develop/concepts/match-patterns) · [Chrome content-script matching](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)
@@ -28,7 +32,13 @@ The site-fix compiler covers extension-supplied CSS. Custom styles explicitly en
 
 Strict themes inline SVG logos through their individual fill and stroke colors. It skips automatic whole-logo inversion because serializing a live SVG subtree would allocate the full markup before its size could be checked. SVG images supplied as bounded data or same-origin resources still go through image analysis.
 
-Sync cleanup uses the browser’s key inventory where available. On Chrome versions before 130, the trusted worker reads the quota-bounded sync area to obtain its key names and immediately discards the values. Normal settings loads and exports request only recognized fields. An offline device can deliver fragments after cleanup. The next save of the affected field scans again. The concurrency regressions use two simulated profiles with different delivery orders. Live cloud-account synchronization has not been exercised.
+### Fragment delivery and cleanup
+
+A device can receive a new generation’s fragments before the root record that identifies them. The root can arrive even after the worker’s last read. Cleanup therefore requires evidence that this profile published or replaced the exact generation of the setting. It also checks the fragment index against the recorded count, rereads the live roots after inventory and excludes fragments published in the current save. The worker uses `getKeys` where available. Older Chrome versions read the quota-bounded sync area only to list keys and immediately discard the values.
+
+The worker keeps up to 512 field and generation prefixes with fragment counts under `__strict_sync_generations_v1` in local storage. It records no setting values or site text there. This metadata stays outside sync, public settings and backups. Saving this record after successful publication and before cleanup allows a restarted worker to retry a failed removal. If the local record cannot be written, cleanup stops. The sync write may already have succeeded. The existing local fallback disables sync when its own write succeeds.
+
+Unknown and evicted generations may remain in sync storage and consume quota. An offline device may send more pieces later. The protocol assumes fresh generation IDs for each changed publication. Replaying a previously retired ID or concurrently writing unversioned legacy keys has no equivalent ordering guarantee. Tests simulate separate profiles and both inventory APIs. They do not use live cloud accounts.
 
 ### Why background stylesheet requests fail closed
 
@@ -89,7 +99,7 @@ Run this from a clean checkout. The commands verify the upstream remote, select 
         exit 0
     fi
     git merge-base --is-ancestor "$old_base" "$new_base"
-    git merge-base --is-ancestor v4.9.136 "$new_base"
+    git merge-base --is-ancestor v4.9.138 "$new_base"
     git switch -c "sync/$new_base" main
     git merge --no-ff "$new_base"
 )

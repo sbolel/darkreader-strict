@@ -1,3 +1,11 @@
+# 4.9.138 (December 20, 2026)
+- Fixed storing large settings records.
+- Fixed detecting dark theme for elements with transparent backgrounds.
+- Optimized CSS caching.
+
+# 4.9.137 (December 8, 2026)
+- Firefox: Fixed processing adopted style sheets (Reddit issue).
+
 # 4.9.136 (December 3, 2026)
 
 - Check for theme meta tag before performing dark theme detection.
@@ -6,7 +14,7 @@
 - Fixed processing SVG attributes with CSS variables.
 - Fixed styling when there's an empty link element.
 - Fixed performance when tab was opened in background.
-- Fixed hanldling CSS variables defind later.
+- Fixed handling CSS variables defined later.
 
 ### Dark Reader Strict (4.9.136)
 

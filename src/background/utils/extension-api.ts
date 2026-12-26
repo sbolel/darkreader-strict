@@ -203,7 +203,7 @@ export async function readLocalStorage<T extends StorageRecord>(defaults: T): Pr
     }
 }
 
-function encodeSyncValue(encoded: StorageRecord, key: string, serialized: string): void {
+function encodeSyncValue(encoded: StorageRecord, key: string, serialized: string, published: Map<string, number>): void {
     const perItem = chrome.storage.sync.QUOTA_BYTES_PER_ITEM || SYNC_ITEM_BYTES;
     const maxItems = Math.min(MAX_SYNC_ITEMS, chrome.storage.sync.MAX_ITEMS || MAX_SYNC_ITEMS);
     const maxBytes = Math.min(MAX_SYNC_BYTES, chrome.storage.sync.QUOTA_BYTES || MAX_SYNC_BYTES);
@@ -250,6 +250,7 @@ function encodeSyncValue(encoded: StorageRecord, key: string, serialized: string
     }
     encoded[`${prefix}_${(index++).toString(36)}`] = part;
     encoded[key] = {__meta_split_count: index, __meta_split_id: generation};
+    published.set(prefix, index);
 }
 
 function setItems(area: chrome.storage.StorageArea, values: StorageRecord): Promise<void> {
@@ -279,7 +280,30 @@ function removeItems(area: chrome.storage.StorageArea, keys: string[]): Promise<
     });
 }
 
-function isOwnedFragment(name: string, roots: string[], includeGenerations: boolean): boolean {
+// A profile may retire generations it published or explicitly replaced. Unknown
+// pieces might still be waiting for their root, even across a worker restart.
+// Keep only bounded (field_generation, count) pairs, never values or site text.
+const SYNC_GENERATIONS = '__strict_sync_generations_v1';
+
+async function readSyncGenerations(): Promise<Map<string, number>> {
+    const stored = (await getItems(chrome.storage.local, [SYNC_GENERATIONS]))[SYNC_GENERATIONS];
+    const generations = new Map<string, number>();
+    if (Array.isArray(stored) && stored.length <= MAX_SYNC_ITEMS) {
+        for (const entry of stored) {
+            if (!Array.isArray(entry) || entry.length !== 2) {
+                continue;
+            }
+            const [prefix, count] = entry;
+            if (typeof prefix === 'string' && /^[a-zA-Z][a-zA-Z0-9]{0,63}_[a-f0-9]{32}$/.test(prefix) &&
+                Number.isSafeInteger(count) && count > 0 && count < MAX_SYNC_ITEMS) {
+                generations.set(prefix, count);
+            }
+        }
+    }
+    return generations;
+}
+
+function isOwnedFragment(name: string, roots: string[], generations?: ReadonlyMap<string, number>): boolean {
     const separator = name.lastIndexOf('_');
     const suffix = name.substring(separator + 1);
     const index = parseInt(suffix, 36);
@@ -291,8 +315,7 @@ function isOwnedFragment(name: string, roots: string[], includeGenerations: bool
         return true;
     }
     const generation = prefix.lastIndexOf('_');
-    return includeGenerations && generation > 0 && generationID.test(prefix.substring(generation + 1)) &&
-        roots.includes(prefix.substring(0, generation));
+    return generation > 0 && index < (generations?.get(prefix) ?? 0) && roots.includes(prefix.substring(0, generation));
 }
 
 function storageKeys(area: chrome.storage.StorageArea): Promise<string[]> {
@@ -307,13 +330,13 @@ function storageKeys(area: chrome.storage.StorageArea): Promise<string[]> {
 
 async function legacyFragments(area: chrome.storage.StorageArea, roots: string[]): Promise<string[]> {
     if (typeof area.getKeys === 'function') {
-        return (await storageKeys(area)).filter((name) => isOwnedFragment(name, roots, false));
+        return (await storageKeys(area)).filter((name) => isOwnedFragment(name, roots));
     }
     const possible = roots.flatMap((key) => fragmentNames(key, MAX_SYNC_ITEMS));
     return Object.keys(await getItems(area, possible));
 }
 
-async function cleanupSyncFragments(roots: string[]): Promise<void> {
+async function cleanupSyncFragments(roots: string[], generations: ReadonlyMap<string, number>): Promise<void> {
     const area = chrome.storage.sync;
     // Chrome before 130 cannot list key names. During garbage collection only,
     // take names from the quota-bounded sync area and immediately discard values.
@@ -326,12 +349,12 @@ async function cleanupSyncFragments(roots: string[]): Promise<void> {
             }
         });
     });
-    const candidates = names.filter((name) => isOwnedFragment(name, roots, true));
+    const candidates = names.filter((name) => isOwnedFragment(name, roots, generations));
     if (candidates.length === 0) {
         return;
     }
-    // Read roots after the inventory. A concurrent replacement publishes fresh
-    // names, and an unchanged value never republishes an old root.
+    // Check live roots after inventory too. A late, previously unseen generation
+    // is already excluded, even if its root lands between this read and remove.
     const current = await getItems(area, roots);
     const live = new Set(roots.flatMap((key) => recordFragments(key, current[key])));
     await removeItems(area, candidates.filter((name) => !live.has(name)));
@@ -361,13 +384,19 @@ async function replaceSyncValues(serialized: Record<string, string>): Promise<vo
     }
     const names = Array.from(known.values()).flat();
     const pieces = names.length && names.length < MAX_SYNC_ITEMS ? await getItems(area, names) : {};
+    const generations = await readSyncGenerations();
     const encoded: StorageRecord = {};
+    const published = new Map<string, number>();
+    const replaced = new Map<string, number>();
     for (const key of keys) {
         const parts = known.get(key);
         const unchanged = parts?.length && parts.every((name) => typeof pieces[name] === 'string') &&
             parts.map((name) => pieces[name]).join('') === serialized[key];
         if (!unchanged) {
-            encodeSyncValue(encoded, key, serialized[key]);
+            if (parts?.length) {
+                replaced.set(fragmentPrefix(key, previous[key]), parts.length);
+            }
+            encodeSyncValue(encoded, key, serialized[key], published);
         }
     }
     // Publish changed roots and their immutable fragments together. A failed
@@ -375,7 +404,24 @@ async function replaceSyncValues(serialized: Record<string, string>): Promise<vo
     if (Object.keys(encoded).length) {
         await setItems(area, encoded);
     }
-    await cleanupSyncFragments(keys);
+    if (replaced.size || published.size) {
+        // Only a successful publication grants cleanup authority. Remember it
+        // before removal so interrupted cleanup can be retried by a cold worker.
+        for (const [prefix, count] of [...replaced, ...published]) {
+            generations.delete(prefix);
+            generations.set(prefix, count);
+        }
+        while (generations.size > MAX_SYNC_ITEMS) {
+            generations.delete(generations.keys().next().value!);
+        }
+        await setItems(chrome.storage.local, {[SYNC_GENERATIONS]: [...generations]});
+        // A competing root can become visible before our own write settles on
+        // other devices. Never collect the pieces we just published in this pass.
+        for (const prefix of published.keys()) {
+            generations.delete(prefix);
+        }
+    }
+    await cleanupSyncFragments(keys, generations);
 }
 
 export async function writeSyncStorage<T extends StorageRecord>(values: T): Promise<void> {

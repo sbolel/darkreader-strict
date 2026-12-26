@@ -1,4 +1,5 @@
 import type {DetectorHint} from '../definitions';
+import type {RGBA} from '../utils/color';
 import {getSRGBLightness, parseColorWithCache} from '../utils/color';
 import {isSystemDarkModeEnabled} from '../utils/media-query';
 
@@ -8,6 +9,11 @@ function hasBuiltInDarkTheme() {
     const rootStyle = getComputedStyle(document.documentElement);
     if (rootStyle.filter.includes('invert(1)') || rootStyle.colorScheme === 'dark') {
         return true;
+    }
+
+    const bodyLightness = getRootOrBodyLightness(rootStyle);
+    if (!(bodyLightness >= 0 && bodyLightness < 0.5)) {
+        return false;
     }
 
     const CELL_SIZE = 256;
@@ -37,46 +43,76 @@ function hasBuiltInDarkTheme() {
                 // Probably a browser bug. Treat as not having a dark theme.
                 return false;
             }
-            if (bgColor.a === 1) {
-                const bgLightness = getSRGBLightness(bgColor.r, bgColor.g, bgColor.b);
-                if (bgLightness > 0.6) {
-                    return false;
-                }
-            } else {
-                const textColor = parseColorWithCache(style.color);
-                if (!textColor) {
-                    return false;
-                }
-                const textLightness = getSRGBLightness(textColor.r, textColor.g, textColor.b);
-                if (textLightness < 0.4) {
-                    return false;
-                }
+            const lightness = getSampleLightness(element, bgColor, bodyLightness);
+            if (!(lightness >= 0 && lightness <= 0.6)) {
+                return false;
             }
         }
     }
 
+    return true;
+}
+
+function getSampleLightness(element: Element, color: RGBA, bodyLightness: number): number {
+    if (color.a === 1) {
+        return getSRGBLightness(color.r, color.g, color.b);
+    }
+    if (element === document.documentElement || element === document.body) {
+        return bodyLightness;
+    }
+
+    // A transparent child can still cover a painted panel. Composite its ancestors
+    // front to back, excluding the root and body already in the page color.
+    const MAX_LAYERS = 16;
+    let lightness = 0;
+    let remaining = 1;
+    for (let i = 0; i < MAX_LAYERS; i++) {
+        const alpha = color.a ?? 1;
+        lightness += remaining * alpha * getSRGBLightness(color.r, color.g, color.b);
+        remaining *= 1 - alpha;
+        if (remaining === 0) {
+            return lightness;
+        }
+        const parent = element.parentElement;
+        if (!parent || parent === document.body || parent === document.documentElement) {
+            return lightness + remaining * bodyLightness;
+        }
+        if (i === MAX_LAYERS - 1) {
+            break;
+        }
+        const background = parseColorWithCache(getComputedStyle(parent).backgroundColor);
+        if (!background) {
+            return -1;
+        }
+        element = parent;
+        color = background;
+    }
+    return -1;
+}
+
+function getRootOrBodyLightness(rootStyle: CSSStyleDeclaration): number {
     const rootColor = parseColorWithCache(rootStyle.backgroundColor);
     if (!rootColor) {
-        return false;
+        return -1;
     }
 
     const bodyColor = document.body ? parseColorWithCache(getComputedStyle(document.body).backgroundColor) : {r: 0, g: 0, b: 0, a: 0};
     if (!bodyColor) {
-        return false;
+        return -1;
     }
 
     if (rootColor.a === 0 && bodyColor.a === 0) {
         const rootTextColor = parseColorWithCache(rootStyle.color);
         if (rootTextColor) {
             const textLightness = getSRGBLightness(rootTextColor.r, rootTextColor.g, rootTextColor.b);
-            return textLightness > 0.5;
+            return textLightness > 0.5 ? 0 : 1;
         }
+        return -1;
     }
 
     const rootLightness = (1 - rootColor.a!) + rootColor.a! * getSRGBLightness(rootColor.r, rootColor.g, rootColor.b);
     const finalLightness = (1 - bodyColor.a!) * rootLightness + bodyColor.a! * getSRGBLightness(bodyColor.r, bodyColor.g, bodyColor.b);
-
-    return finalLightness < 0.5;
+    return finalLightness;
 }
 
 function getDeclaredDarkTheme(): boolean | null {

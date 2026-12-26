@@ -27,7 +27,7 @@ Add `<meta name="darkreader-lock">` within your HTML document in `<head>` like s
 
 ### Disabling Dark Reader dynamically
 
-Add the "lock" dynamically like so (assuming browser already parsed enough of the document to create a `head` attribute):
+Add the "lock" dynamically like so (assuming browser already parsed enough of the document to create a `head` element):
 ```js
 const lock = document.createElement('meta');
 lock.name = 'darkreader-lock';
@@ -43,6 +43,52 @@ If a website is **already dark** and meets the following requirements:
 - The website is complete and finished. Any website in the design or development phase or any other incomplete status is not permitted. These statuses can include any placeholder web pages or verbiage about coming soon, the website being under construction, the website having moved, etc.
 
 Then you can **add it to the [dark-sites.config](https://github.com/darkreader/darkreader/blob/main/src/config/dark-sites.config) file**.
+
+**Please maintain the alphabetical order of the websites listed in this file.**
+
+## Detector hints
+
+If a website has its **own dark theme** (for example, a theme switch or one that follows the system's preferred color scheme), Dark Reader can detect it and skip that website while its dark theme is on. This only happens when the **Detect dark theme** setting is enabled in the Dark Reader popup.
+
+The automatic detection checks the page's colors and may get some websites wrong. In such cases, you can add a hint to the [detector-hints.config](https://github.com/darkreader/darkreader/blob/main/src/config/detector-hints.config) file. A hint replaces the automatic detection for the listed URLs.
+
+```
+detector-hints.config
+================================
+
+example.com
+
+TARGET
+html
+
+MATCH
+[data-theme="dark"]
+.dark-mode
+
+================================
+
+example.net
+
+NO DARK THEME
+
+================================
+
+example.org
+
+SYSTEM THEME
+```
+
+| Rule | Description |
+|---|---|
+| **TARGET** | A single CSS selector of the element that shows whether the dark theme is on (usually `html` or `body`). |
+| **MATCH** | One or more selectors, one per line. The website is treated as dark once the `TARGET` element matches any of them, even if this happens after the page has loaded. |
+| **SYSTEM&nbsp;THEME** | The website is treated as dark when the system's preferred color scheme is dark. Use it for websites that follow the system setting. Otherwise, `TARGET` and `MATCH` are checked if the block has them. |
+| **NO&nbsp;DARK&nbsp;THEME** | The website is never treated as dark. Use it when the automatic detection wrongly skips a light website. |
+| **IFRAME** | Also runs the detection inside frames of the listed URLs. Without it, Dynamic, Filter and Filter+ modes only check the top-level page (Static mode checks frames either way). |
+
+- Add hints only for websites whose dark theme is detected incorrectly.
+- The URL rules are the same as for the [fixes](#url).
+- The **Detector Hints Editor** tab in the [Dev Tools](#how-to-use-the-dev-tools) lets you try a hint before submitting it. Adding a new website there creates a `TARGET` and `MATCH` template to fill in.
 
 **Please maintain the alphabetical order of the websites listed in this file.**
 
@@ -123,7 +169,7 @@ IGNORE IMAGE ANALYSIS
 
 ### URL
 
-The fix starts with the domain name, like `example.com`. The `www` part should be ommited.
+The fix starts with the domain name, like `example.com`. The `www` part should be omitted.
 
 If the fix affects a particular subdomain, this exact subdomain should be specified like `sub.domain.com`.
 
@@ -138,8 +184,6 @@ example.mirror.com
 ```
 
 The use of `*` wildcard is discouraged; it can only be used as the last resort.
-
-For 
 
 | Rule | Description | Notes / Examples |
 |---|---|---|

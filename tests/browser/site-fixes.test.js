@@ -86,3 +86,55 @@ test('a neighboring color fix from the release still applies on an offline fixtu
     assert.equal(await page.$eval('#bag', (el) => getComputedStyle(el).backgroundImage), 'none');
     assert.deepEqual(assets, []);
 });
+
+async function packagedFix(host) {
+    const config = await readFile(new URL('../../build/release/chrome-mv3/config/dynamic-theme-fixes.config', import.meta.url), 'utf8');
+    const block = config.split(/^={2,}$/m).find((part) => part.trim().split('\n\n')[0].split('\n').includes(host));
+    assert.ok(block, host);
+    return block;
+}
+
+test('packaged Strict corrections for dim.*', async () => {
+    const block = await packagedFix('dim.*');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('background-color:var(--darkreader-background-6e2029,var(--darkreader-neutral-background))'));
+    assert.ok(block.includes('background-image:none'));
+});
+
+test('packaged Strict corrections for edu.tbank-online.com', async () => {
+    const block = await packagedFix('edu.tbank-online.com');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('edu.tbank.ru'));
+    assert.ok(block.includes('.t-root-content{background-color:${white};background-image:none}'));
+});
+
+test('packaged Strict corrections for ipko.pl', async () => {
+    const block = await packagedFix('ipko.pl');
+    assert.ok(block.includes('linear-gradient(${#e6e6e6},${#f5f5f5},${#ffffff})'));
+});
+
+test('packaged Strict corrections for kiwi.com', async () => {
+    const block = await packagedFix('kiwi.com');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('background-color:${#efefef}!important;background-image:none'));
+    assert.ok(block.includes('background-color:${#afafaf}!important;background-image:none'));
+});
+
+test('packaged Strict corrections for ebay.*', async () => {
+    const block = await packagedFix('ebay.*');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('color-mix(in srgb,'));
+    assert.ok(block.includes('background-color:var(--darkreader-bg--color-background-secondary,var(--darkreader-neutral-background))!important;background-image:none'));
+});
+
+test('packaged Strict corrections for homedepot.com', async () => {
+    const block = await packagedFix('homedepot.com');
+    assert.ok(block.includes('.sui-bg-inverse{background-color:var(--darkreader-neutral-background)'));
+    assert.ok(block.includes('background-color:yellow!important;color:black!important'));
+    assert.ok(block.includes('static-image-grid-tint'));
+});
+
+test('packaged Strict corrections for onet.pl', async () => {
+    const block = await packagedFix('onet.pl');
+    assert.ok(block.includes('IGNORE INLINE STYLE\nsvg[class*="Logotype_logotype"]\n'));
+});

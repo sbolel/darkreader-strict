@@ -1,5 +1,6 @@
 import UserStorage from '../../../src/background/user-storage';
-import {readSyncStorage, writeSyncStorage} from '../../../src/background/utils/extension-api';
+import {readLocalSettings, readSyncStorage, writeSyncStorage} from '../../../src/background/utils/extension-api';
+import * as logger from '../../../src/background/utils/log';
 import {DEFAULT_SETTINGS, DEFAULT_THEME} from '../../../src/defaults';
 import type {UserSettings} from '../../../src/definitions';
 import {readSettingsBackup, writeSettingsBackup} from '../../../src/ui/options/advanced/settings-backup';
@@ -17,6 +18,7 @@ class StorageArea {
     failSet = false;
     failRemove = false;
     pauseSet?: (commit: () => void) => void;
+    afterInventory?: () => void;
     beforeRemove?: () => void;
 
     constructor(private enforceQuota: boolean) {}
@@ -29,10 +31,14 @@ class StorageArea {
         }
         const selected = keys ?? Object.keys(this.records);
         done(structuredClone(Object.fromEntries(selected.filter((key) => key in this.records).map((key) => [key, this.records[key]]))));
+        if (keys === null) {
+            this.afterInventory?.();
+        }
     }
 
     getKeys(done: (keys: string[]) => void) {
         done(Object.keys(this.records));
+        this.afterInventory?.();
     }
 
     private fail(done: () => void) {
@@ -573,4 +579,480 @@ test.each([true, false])('already-migrated local profiles retire orphan-only leg
     };
     await UserStorage.loadSettings();
     expect(local.records).toEqual({schemeVersion: 2, siteList_00: 'unrelated lookalike', disabledFor: ['current.example.test']});
+});
+
+test('shrinking an immutable snapshot cannot remove a similarly named field or a concurrent publication', async () => {
+    const values = Object.freeze({enabledFor: Object.freeze(sites.map((site) => `"東京" 😀 ${site}`))});
+    sync.records.enabledFor_notes = 'unrelated';
+    const publish = jest.spyOn(sync, 'set');
+    await writeSyncStorage(values);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const other = sync.lastSet;
+    expect(other.enabledFor.__meta_split_count).toBeGreaterThan(1);
+    expect(Object.keys(other)).toHaveLength(other.enabledFor.__meta_split_count + 1);
+
+    sync.records = {enabledFor_notes: 'unrelated'};
+    await writeSyncStorage({enabledFor: sites});
+    expect(sync.records.enabledFor.__meta_split_id).not.toBe(other.enabledFor.__meta_split_id);
+    sync.beforeRemove = () => Object.assign(sync.records, other);
+    await writeSyncStorage({enabledFor: []});
+    expect(await readSyncStorage({enabledFor: []})).toEqual(values);
+    expect(sync.records.enabledFor_notes).toBe('unrelated');
+    expect(sync.reads.every((keys) => keys && !keys.includes('enabledFor_notes'))).toBe(true);
+});
+
+test.each([true, false])('cleanup ignores malformed prior counts and retries failed removals (getKeys %s)', async (getKeys) => {
+    if (!getKeys) {
+        Object.assign(sync, {getKeys: undefined});
+    }
+    const remove = jest.spyOn(sync, 'remove');
+    for (const count of [-1, 1.5, '2', sync.MAX_ITEMS + 1]) {
+        sync.records = {
+            enabledFor: {__meta_split_count: count, __meta_split_id: 'a'.repeat(32)},
+            enabledFor_0: 'stale', enabledFor_00: 'unrelated',
+        };
+        sync.failRemove = true;
+        await expect(writeSyncStorage({enabledFor: sites})).rejects.toThrow('Could not remove stored settings fragments');
+        expect(remove).toHaveBeenLastCalledWith(['enabledFor_0'], expect.any(Function));
+        expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+        const published = sync.records.enabledFor;
+        await writeSyncStorage({enabledFor: sites});
+        expect(sync.records.enabledFor).toEqual(published);
+        expect(sync.records.enabledFor_0).toBeUndefined();
+        expect(sync.records.enabledFor_00).toBe('unrelated');
+    }
+});
+
+test('an incomplete modern list defers legacy migration and survives a failed unrelated save', async () => {
+    const original = {
+        ...legacySiteLists(), disabledFor: ['healthy.example.test'],
+        enabledFor: {__meta_split_count: 2}, enabledFor_0: '["late.',
+    };
+    local.records = structuredClone(original);
+    const remove = jest.spyOn(local, 'remove');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings.disabledFor).toEqual(original.disabledFor);
+    expect(local.reads).not.toContain(null);
+    expect(local.records).toEqual(original);
+
+    UserStorage.set({enabled: false});
+    local.failSet = true;
+    const failure = expect(UserStorage.saveSettings()).rejects.toThrow('Could not write settings storage');
+    await jest.advanceTimersByTimeAsync(1000);
+    await failure;
+    expect(remove).not.toHaveBeenCalled();
+    expect(local.records).toEqual(original);
+
+    local.records.enabledFor_1 = 'example.test"]';
+    Reflect.deleteProperty(UserStorage, 'settings');
+    await UserStorage.loadSettings();
+    expect(UserStorage.settings).toMatchObject({schemeVersion: 2, enabledFor: ['late.example.test'], disabledFor: original.disabledFor});
+    expect(local.records.siteList).toBeUndefined();
+});
+
+test.each([false, true])('snapshot retry never mixes generations (changed again %s)', async (changedAgain) => {
+    const defaults = {enabledFor: [], enabled: true};
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const area of [local, sync]) {
+        const read = area.get.bind(area);
+        const remove = jest.spyOn(area, 'remove');
+        jest.spyOn(area, 'get').mockImplementation((keys, done) => {
+            const index = Math.min(area.reads.length, changedAgain ? 2 : 1);
+            const id = String(index).repeat(32);
+            area.records = {
+                enabled: false, enabledFor: {__meta_split_id: id, __meta_split_count: 1},
+                [`enabledFor_${id}_0`]: JSON.stringify([`generation-${index}.example.test`]),
+            };
+            read(keys, done);
+        });
+        const expected = {enabled: false, enabledFor: ['generation-1.example.test']};
+        if (area === local) {
+            const {values, unreadable} = await readLocalSettings(defaults);
+            expect(values).toEqual(changedAgain ? {enabled: false, enabledFor: []} : expected);
+            expect(unreadable.has('enabledFor')).toBe(changedAgain);
+        } else {
+            expect(await readSyncStorage(defaults)).toEqual(changedAgain ? null : expected);
+        }
+        expect(area.reads).toEqual([
+            ['enabledFor', 'enabled'],
+            ['enabledFor', 'enabled', `enabledFor_${'0'.repeat(32)}_0`],
+            ['enabledFor', 'enabled', `enabledFor_${'1'.repeat(32)}_0`],
+        ]);
+        expect(remove).not.toHaveBeenCalled();
+        expect(area.lastSet).toEqual({});
+    }
+    expect(error.mock.calls).toEqual(changedAgain ? [['Could not read synchronized settings']] : []);
+});
+
+function storedBytes(records: Record<string, unknown>): number[] {
+    return Object.entries(records).map(([key, value]) => Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(value)));
+}
+
+test.each([
+    {kind: 'near-quota ASCII', value: 'a'.repeat(101500)},
+    {kind: 'escaped Unicode', value: '"東京\\🤖ä"'.repeat(1024)},
+])('sync packing respects actual stored UTF-8 bytes for $kind', async ({value}) => {
+    sync.QUOTA_BYTES_PER_ITEM = 8192;
+    const data = {enabledFor: [value]};
+    await writeSyncStorage(data);
+    const sizes = storedBytes(sync.records);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(sync.QUOTA_BYTES_PER_ITEM);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(sync.QUOTA_BYTES);
+    expect(await readSyncStorage({enabledFor: []})).toEqual(data);
+
+    const original = structuredClone(sync.records);
+    sync.QUOTA_BYTES_PER_ITEM = 32;
+    await expect(writeSyncStorage({enabledFor: sites})).rejects.toThrow('Setting cannot fit');
+    expect(sync.records).toEqual(original);
+});
+
+test.each([true, false])('a cold worker rereads roots after inventory before removing fragments (getKeys %s)', async (getKeys) => {
+    await writeSyncStorage({enabledFor: sites});
+    const original = structuredClone(sync.records);
+    const updated = {enabledFor: sites.map((site) => `updated-${site}`)};
+    await writeSyncStorage(updated);
+    const concurrent = structuredClone(sync.records);
+    // A second profile's parts arrive before its root. Both generations are in the inventory.
+    sync.records = {...concurrent, ...original, enabledFor_notes: 'unrelated'};
+    const deliverRoot = () => sync.records.enabledFor = concurrent.enabledFor;
+    if (getKeys) {
+        jest.spyOn(sync, 'getKeys').mockImplementationOnce((done) => {
+            done(Object.keys(sync.records));
+            deliverRoot();
+        });
+    } else {
+        Object.assign(sync, {getKeys: undefined});
+        const read = sync.get.bind(sync);
+        jest.spyOn(sync, 'get').mockImplementation((keys, done) => {
+            read(keys, done);
+            if (keys === null) {
+                deliverRoot();
+            }
+        });
+    }
+    await jest.isolateModulesAsync(async () => {
+        const worker = await import('../../../src/background/utils/extension-api');
+        await worker.writeSyncStorage({enabledFor: []});
+        expect(await worker.readSyncStorage({enabledFor: []})).toEqual(updated);
+    });
+    expect(sync.records).toEqual({...concurrent, enabledFor_notes: 'unrelated'});
+
+    // A late orphan from the previous generation is reclaimed on the next save.
+    const stale = `enabledFor_${original.enabledFor.__meta_split_id}_0`;
+    sync.records[stale] = original[stale];
+    await writeSyncStorage(updated);
+    expect(sync.records).toEqual({...concurrent, enabledFor_notes: 'unrelated'});
+});
+
+const deliveries = [
+    'root before reread',
+    'root immediately before removal',
+    'whole batch immediately before removal',
+    'root after cleanup',
+    'unrelated edit before shrink',
+    'root after worker restart and another save',
+    'parts without a root',
+    'remaining parts after root and cleanup',
+];
+
+test.each(deliveries.flatMap((timing) => [true, false].map((getKeys) => ({timing, getKeys}))))(
+    'sync delivery preserves $timing (getKeys $getKeys)', async ({timing, getKeys}) => {
+        // Generate a real publication in a separate profile. Only sync data travels.
+        const remote = new StorageArea(true);
+        const updated = {enabledFor: sites.map((site) => `second-${site}`)};
+        Object.assign(chrome.storage, {local: new StorageArea(false), sync: remote});
+        try {
+            await writeSyncStorage(updated);
+        } finally {
+            Object.assign(chrome.storage, {local, sync});
+        }
+        const {enabledFor: root, ...parts} = remote.records;
+        const names = Object.keys(parts);
+        expect(names).toHaveLength(root.__meta_split_count);
+        expect(names.length).toBeGreaterThan(1);
+
+        if (!getKeys) {
+            Object.assign(sync, {getKeys: undefined});
+        }
+        await writeSyncStorage({enabledFor: sites});
+        const {enabledFor: prior, ...oldParts} = sync.records;
+        expect(prior.__meta_split_id).not.toEqual(root.__meta_split_id);
+        const batch = timing === 'whole batch immediately before removal';
+        const partial = timing === 'remaining parts after root and cleanup';
+        if (!batch) {
+            Object.assign(sync.records, parts);
+            if (partial) {
+                delete sync.records[names[0]];
+            }
+        }
+
+        const deliver = jest.fn(() => {
+            expect(sync.records.enabledFor).toEqual([]);
+            Object.assign(sync.records, batch ? remote.records : {enabledFor: root});
+        });
+        if (timing === 'root before reread') {
+            sync.afterInventory = deliver;
+        } else if (batch || partial || timing === 'root immediately before removal') {
+            sync.beforeRemove = deliver;
+        }
+        const remove = jest.spyOn(sync, 'remove');
+        if (timing === 'unrelated edit before shrink') {
+            await writeSyncStorage({enabled: false});
+            expect(remove).not.toHaveBeenCalled();
+        }
+        await writeSyncStorage({enabledFor: []});
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect(remove.mock.calls[0][0].slice().sort()).toEqual(Object.keys(oldParts).sort());
+        if (timing === 'root after worker restart and another save') {
+            await jest.isolateModulesAsync(async () => {
+                const worker = await import('../../../src/background/utils/extension-api');
+                await worker.writeSyncStorage({enabledFor: [], enabled: false});
+            });
+            deliver();
+        } else if (timing === 'root after cleanup' || timing === 'unrelated edit before shrink') {
+            deliver();
+        } else if (partial) {
+            sync.records[names[0]] = parts[names[0]];
+        }
+        expect(sync.records).toMatchObject(parts);
+        const pending = timing === 'parts without a root';
+        expect(deliver).toHaveBeenCalledTimes(pending ? 0 : 1);
+        expect(await readSyncStorage({enabledFor: []})).toEqual(pending ? {enabledFor: []} : updated);
+    },
+);
+
+const syncGenerations = '__strict_sync_generations_v1';
+
+test('only the publishing profile can reclaim its losing generation after a restart', async () => {
+    await writeSyncStorage({enabledFor: sites});
+    const {enabledFor: root, ...parts} = sync.records;
+    expect(local.records[syncGenerations]).toEqual([[`enabledFor_${root.__meta_split_id}`, root.__meta_split_count]]);
+    expect(sync.records).not.toHaveProperty(syncGenerations);
+    expect(writeSettingsBackup({...DEFAULT_SETTINGS, ...local.records})).not.toContain(syncGenerations);
+    expect(readSettingsBackup(JSON.stringify(local.records)).settings).not.toHaveProperty(syncGenerations);
+
+    // Another profile wins with a short value. A third profile cannot tell
+    // whether these parts have lost or are still waiting for their own root.
+    sync.records.enabledFor = [];
+    Object.assign(chrome.storage, {local: new StorageArea(false)});
+    try {
+        await writeSyncStorage({enabledFor: []});
+        expect(sync.records).toMatchObject(parts);
+    } finally {
+        Object.assign(chrome.storage, {local});
+    }
+    await jest.isolateModulesAsync(async () => {
+        const worker = await import('../../../src/background/utils/extension-api');
+        await worker.writeSyncStorage({enabledFor: []});
+    });
+    expect(sync.records).toEqual({enabledFor: []});
+});
+
+test.each([true, false])('an unchanged received generation stays unclaimed across partial and full saves (getKeys %s)', async (getKeys) => {
+    if (!getKeys) {
+        Object.assign(sync, {getKeys: undefined});
+    }
+    await writeSyncStorage({enabledFor: sites});
+    const received = structuredClone(sync.records);
+    // A different profile receives the public data without the local journal.
+    const recipient = new StorageArea(false);
+    Object.assign(chrome.storage, {local: recipient});
+    await writeSyncStorage({enabled: false});
+    await writeSyncStorage({enabled: true, enabledFor: sites});
+    expect(sync.records).toEqual({...received, enabled: true});
+    expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+    expect(recipient.records).not.toHaveProperty(syncGenerations);
+
+    // Replacing a previously remote root grants authority to retire exactly
+    // that generation, including after an interrupted removal.
+    sync.failRemove = true;
+    await expect(writeSyncStorage({enabledFor: []})).rejects.toThrow('Could not remove');
+    await jest.isolateModulesAsync(async () => {
+        const worker = await import('../../../src/background/utils/extension-api');
+        await worker.writeSyncStorage({enabledFor: []});
+    });
+    expect(sync.records).toEqual({enabled: true, enabledFor: []});
+});
+
+test('a competing root cannot make the current write delete its own new fragments', async () => {
+    await writeSyncStorage({enabledFor: sites});
+    const replacement = {enabledFor: sites.map((s) => `replacement-${s}`)};
+    sync.afterInventory = () => sync.records.enabledFor = [];
+    await writeSyncStorage(replacement);
+    const published = sync.lastSet;
+    expect(sync.records.enabledFor).toEqual([]);
+    sync.records.enabledFor = published.enabledFor;
+    expect(await readSyncStorage({enabledFor: []})).toEqual(replacement);
+});
+
+test('journal entries are scoped by field and exact count and invalid entries never authorize deletion', async () => {
+    const id = 'c'.repeat(32);
+    const prefix = `enabledFor_${id}`;
+    const unknown = `disabledFor_${id}`;
+    const keep = {
+        [`${prefix}_1`]: 'past recorded count',
+        [`${prefix}_00`]: 'noncanonical',
+        [`${unknown}_0`]: 'other field',
+        enabledFor_bad_0: 'bad prefix',
+    };
+    sync.records = {...keep, [`${prefix}_0`]: 'obsolete'};
+    local.records[syncGenerations] = [
+        [prefix, 1], [unknown, 512], [unknown, -1], [unknown, 1.1], [unknown, '1'],
+        [unknown, 1, 'extra'], ['enabledFor_bad', 1], [null, 2], null,
+    ];
+    await writeSyncStorage({enabledFor: [], disabledFor: []});
+    expect(sync.records).toEqual({...keep, enabledFor: [], disabledFor: []});
+    local.records[syncGenerations] = Array.from({length: 513}, () => [unknown, 1]);
+    await writeSyncStorage({disabledFor: []});
+    expect(sync.records).toMatchObject(keep);
+});
+
+test('journal eviction preserves unknown pieces even during the limiting write', async () => {
+    const entries = Array.from({length: 512}, (_, i) => [`enabledFor_${i.toString(16).padStart(32, '0')}`, 1]);
+    local.records[syncGenerations] = entries;
+    const evicted = `${entries[0][0]}_0`;
+    const known = `${entries[1][0]}_0`;
+    sync.records = {[evicted]: 'do not assume ownership', [known]: 'obsolete'};
+    await writeSyncStorage({enabledFor: sites});
+    expect(local.records[syncGenerations]).toHaveLength(512);
+    expect(sync.records[evicted]).toBe('do not assume ownership');
+    expect(sync.records[known]).toBeUndefined();
+    expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+});
+
+test('failed journal access preserves data on both sides of publication', async () => {
+    await writeSyncStorage({enabledFor: sites});
+    const old = structuredClone(sync.records);
+    const priorJournal = structuredClone(local.records[syncGenerations]);
+    const remove = jest.spyOn(sync, 'remove');
+    const next = {enabledFor: sites.map((s) => `new-${s}`)};
+    local.failGet = true;
+    await expect(writeSyncStorage(next)).rejects.toThrow('Could not read settings storage');
+    local.failGet = false;
+    expect(sync.records).toEqual(old);
+    sync.failSet = true;
+    await expect(writeSyncStorage(next)).rejects.toThrow('Could not write settings storage');
+    expect(local.records[syncGenerations]).toEqual(priorJournal);
+    local.failSet = true;
+    await expect(writeSyncStorage(next)).rejects.toThrow('Could not write settings storage');
+    expect(remove).not.toHaveBeenCalled();
+    expect(await readSyncStorage({enabledFor: []})).toEqual(next);
+    expect(local.records[syncGenerations]).toEqual(priorJournal);
+    for (const name of Object.keys(old).filter((key) => key !== 'enabledFor')) {
+        expect(sync.records[name]).toEqual(old[name]);
+    }
+});
+
+test('a journal failure after publication falls back locally with sync disabled', async () => {
+    await UserStorage.loadSettings();
+    UserStorage.set({syncSettings: true, enabledFor: sites});
+    local.failSet = true;
+    await save();
+    expect(UserStorage.settings.syncSettings).toBe(false);
+    expect(local.records).toMatchObject({enabledFor: sites, syncSettings: false});
+    expect(local.records).not.toHaveProperty(syncGenerations);
+    expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+});
+
+test('byte boundaries include the key, JSON escapes and multi-digit base-36 indices without splitting emoji', async () => {
+    const exact = 'x'.repeat(sync.QUOTA_BYTES_PER_ITEM - Buffer.byteLength('enabledFor') - Buffer.byteLength('[""]'));
+    await writeSyncStorage({enabledFor: [exact]});
+    expect(storedBytes(sync.records)).toEqual([sync.QUOTA_BYTES_PER_ITEM]);
+    await writeSyncStorage({enabledFor: [`${exact}x`]});
+    expect(sync.records.enabledFor.__meta_split_count).toBeGreaterThan(1);
+
+    const data = {enabledFor: ['🤖"\\💡'.repeat(420)]};
+    await writeSyncStorage(data);
+    const {__meta_split_id: id, __meta_split_count: count} = sync.records.enabledFor;
+    expect(count).toBeGreaterThan(36);
+    const pieces = Array.from({length: count}, (_, i) => sync.records[`enabledFor_${id}_${i.toString(36)}`]);
+    for (const piece of pieces) {
+        expect(Buffer.from(piece).toString()).toBe(piece);
+    }
+    expect(JSON.parse(pieces.join(''))).toEqual(data.enabledFor);
+    expect(Math.max(...storedBytes(sync.records))).toBeLessThanOrEqual(sync.QUOTA_BYTES_PER_ITEM);
+
+    const previous = structuredClone(sync.records);
+    sync.QUOTA_BYTES = storedBytes(previous).reduce((sum, size) => sum + size, 0);
+    await expect(writeSyncStorage({enabledFor: ['💡"\\🤖'.repeat(420)]})).rejects.toThrow('Could not write settings storage');
+    expect(sync.records).toEqual(previous);
+});
+
+test('a corrupt multipart sync value logs only a constant diagnostic without a key, payload or parser error', async () => {
+    const key = 'private-key.example.test';
+    sync.records = {
+        [key]: {__meta_split_count: 2},
+        [`${key}_0`]: `private-start.example.test${'x'.repeat(1100)}`,
+        [`${key}_1`]: 'private-end.example.test',
+    };
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const otherLogs = [
+        jest.spyOn(console, 'warn'), jest.spyOn(console, 'log'), jest.spyOn(console, 'info'), jest.spyOn(console, 'debug'),
+        jest.spyOn(logger, 'logWarn'), jest.spyOn(logger, 'logInfo'), jest.spyOn(logger, 'logInfoCollapsed'),
+    ];
+    expect(await readSyncStorage({[key]: []})).toBeNull();
+    // Exact calls also exclude extra arguments such as an Error with nested cause.
+    expect(error.mock.calls).toEqual([['Could not read synchronized settings']]);
+    for (const log of otherLogs) {
+        expect(log).not.toHaveBeenCalled();
+    }
+});
+
+test('a failed sync plus an overlapping edit stays local across restart until explicit opt-in', async () => {
+    local.records.worker_fixture = 'private';
+    await UserStorage.loadSettings();
+    const published = jest.spyOn(sync, 'set');
+    let finish: () => void;
+    sync.pauseSet = (commit) => finish = commit;
+    sync.failSet = true;
+    UserStorage.set({syncSettings: true, enabledFor: sites});
+    const first = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    const edited = ['overlap.example.test'];
+    UserStorage.set({enabledFor: edited});
+    const second = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    finish!();
+    await Promise.all([first, second]);
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(UserStorage.settings.syncSettings).toBe(false);
+    expect(local.records).toMatchObject({enabledFor: edited, syncSettings: false, worker_fixture: 'private'});
+
+    sync.reads.length = 0;
+    await jest.isolateModulesAsync(async () => {
+        const {default: restarted} = await import('../../../src/background/user-storage');
+        await restarted.loadSettings();
+        expect(restarted.settings).toMatchObject({syncSettings: false, enabledFor: edited});
+        restarted.set({enabled: false});
+        const pending = restarted.saveSettings();
+        await jest.advanceTimersByTimeAsync(1000);
+        await pending;
+        expect(sync.reads).toEqual([]);
+        expect(published).toHaveBeenCalledTimes(1);
+
+        restarted.set({syncSettings: true});
+        await restarted.saveSyncSetting(true);
+        expect(await readSyncStorage({enabled: true, enabledFor: []})).toEqual({enabled: false, enabledFor: edited});
+        expect(sync.records).not.toHaveProperty('worker_fixture');
+    });
+});
+
+test('an earlier failed save does not override a newer explicit off and on sequence', async () => {
+    await UserStorage.loadSettings();
+    let finish: () => void;
+    sync.pauseSet = (commit) => finish = commit;
+    sync.failSet = true;
+    UserStorage.set({syncSettings: true});
+    const first = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    UserStorage.set({syncSettings: false});
+    const disable = UserStorage.saveSyncSetting(false);
+    UserStorage.set({syncSettings: true, enabledFor: sites});
+    const enable = UserStorage.saveSyncSetting(true);
+    finish!();
+    await Promise.all([first, disable, enable]);
+    expect(UserStorage.settings.syncSettings).toBe(true);
+    expect(local.records.syncSettings).toBe(true);
+    expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
 });
