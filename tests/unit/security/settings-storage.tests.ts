@@ -1,5 +1,5 @@
 import UserStorage from '../../../src/background/user-storage';
-import {readSyncStorage, writeSyncStorage} from '../../../src/background/utils/extension-api';
+import {readLocalSettings, readSyncStorage, writeSyncStorage} from '../../../src/background/utils/extension-api';
 import {DEFAULT_SETTINGS, DEFAULT_THEME} from '../../../src/defaults';
 import type {UserSettings} from '../../../src/definitions';
 import {readSettingsBackup, writeSettingsBackup} from '../../../src/ui/options/advanced/settings-backup';
@@ -642,4 +642,38 @@ test('an incomplete modern list defers legacy migration and survives a failed un
     await UserStorage.loadSettings();
     expect(UserStorage.settings).toMatchObject({schemeVersion: 2, enabledFor: ['late.example.test'], disabledFor: original.disabledFor});
     expect(local.records.siteList).toBeUndefined();
+});
+
+test.each([false, true])('snapshot retry never mixes generations (changed again %s)', async (changedAgain) => {
+    const defaults = {enabledFor: [], enabled: true};
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    for (const area of [local, sync]) {
+        const read = area.get.bind(area);
+        const remove = jest.spyOn(area, 'remove');
+        jest.spyOn(area, 'get').mockImplementation((keys, done) => {
+            const index = Math.min(area.reads.length, changedAgain ? 2 : 1);
+            const id = String(index).repeat(32);
+            area.records = {
+                enabled: false, enabledFor: {__meta_split_id: id, __meta_split_count: 1},
+                [`enabledFor_${id}_0`]: JSON.stringify([`generation-${index}.example.test`]),
+            };
+            read(keys, done);
+        });
+        const expected = {enabled: false, enabledFor: ['generation-1.example.test']};
+        if (area === local) {
+            const {values, unreadable} = await readLocalSettings(defaults);
+            expect(values).toEqual(changedAgain ? {enabled: false, enabledFor: []} : expected);
+            expect(unreadable.has('enabledFor')).toBe(changedAgain);
+        } else {
+            expect(await readSyncStorage(defaults)).toEqual(changedAgain ? null : expected);
+        }
+        expect(area.reads).toEqual([
+            ['enabledFor', 'enabled'],
+            ['enabledFor', 'enabled', `enabledFor_${'0'.repeat(32)}_0`],
+            ['enabledFor', 'enabled', `enabledFor_${'1'.repeat(32)}_0`],
+        ]);
+        expect(remove).not.toHaveBeenCalled();
+        expect(area.lastSet).toEqual({});
+    }
+    expect(error.mock.calls).toEqual(changedAgain ? [['Could not read synchronized settings']] : []);
 });
