@@ -1,5 +1,6 @@
 import UserStorage from '../../../src/background/user-storage';
 import {readLocalSettings, readSyncStorage, writeSyncStorage} from '../../../src/background/utils/extension-api';
+import * as logger from '../../../src/background/utils/log';
 import {DEFAULT_SETTINGS, DEFAULT_THEME} from '../../../src/defaults';
 import type {UserSettings} from '../../../src/definitions';
 import {readSettingsBackup, writeSettingsBackup} from '../../../src/ui/options/advanced/settings-backup';
@@ -761,4 +762,24 @@ test('byte boundaries include the key, JSON escapes and multi-digit base-36 indi
     sync.QUOTA_BYTES = storedBytes(previous).reduce((sum, size) => sum + size, 0);
     await expect(writeSyncStorage({enabledFor: ['💡"\\🤖'.repeat(420)]})).rejects.toThrow('Could not write settings storage');
     expect(sync.records).toEqual(previous);
+});
+
+test('a corrupt multipart sync value logs only a constant diagnostic without a key, payload or parser error', async () => {
+    const key = 'private-key.example.test';
+    sync.records = {
+        [key]: {__meta_split_count: 2},
+        [`${key}_0`]: `private-start.example.test${'x'.repeat(1100)}`,
+        [`${key}_1`]: 'private-end.example.test',
+    };
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const otherLogs = [
+        jest.spyOn(console, 'warn'), jest.spyOn(console, 'log'), jest.spyOn(console, 'info'), jest.spyOn(console, 'debug'),
+        jest.spyOn(logger, 'logWarn'), jest.spyOn(logger, 'logInfo'), jest.spyOn(logger, 'logInfoCollapsed'),
+    ];
+    expect(await readSyncStorage({[key]: []})).toBeNull();
+    // Exact calls also exclude extra arguments such as an Error with nested cause.
+    expect(error.mock.calls).toEqual([['Could not read synchronized settings']]);
+    for (const log of otherLogs) {
+        expect(log).not.toHaveBeenCalled();
+    }
 });
