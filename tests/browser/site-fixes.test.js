@@ -112,3 +112,10 @@ test('packaged Strict corrections for ipko.pl', async () => {
     const block = await packagedFix('ipko.pl');
     assert.ok(block.includes('linear-gradient(${#e6e6e6},${#f5f5f5},${#ffffff})'));
 });
+
+test('packaged Strict corrections for kiwi.com', async () => {
+    const block = await packagedFix('kiwi.com');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('background-color:${#efefef}!important;background-image:none'));
+    assert.ok(block.includes('background-color:${#afafaf}!important;background-image:none'));
+});
