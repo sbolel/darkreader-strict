@@ -107,3 +107,8 @@ test('packaged Strict corrections for edu.tbank-online.com', async () => {
     assert.ok(block.includes('edu.tbank.ru'));
     assert.ok(block.includes('.t-root-content{background-color:${white};background-image:none}'));
 });
+
+test('packaged Strict corrections for ipko.pl', async () => {
+    const block = await packagedFix('ipko.pl');
+    assert.ok(block.includes('linear-gradient(${#e6e6e6},${#f5f5f5},${#ffffff})'));
+});
