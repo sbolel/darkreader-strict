@@ -86,3 +86,17 @@ test('a neighboring color fix from the release still applies on an offline fixtu
     assert.equal(await page.$eval('#bag', (el) => getComputedStyle(el).backgroundImage), 'none');
     assert.deepEqual(assets, []);
 });
+
+async function packagedFix(host) {
+    const config = await readFile(new URL('../../build/release/chrome-mv3/config/dynamic-theme-fixes.config', import.meta.url), 'utf8');
+    const block = config.split(/^={2,}$/m).find((part) => part.trim().split('\n\n')[0].split('\n').includes(host));
+    assert.ok(block, host);
+    return block;
+}
+
+test('packaged Strict corrections for dim.*', async () => {
+    const block = await packagedFix('dim.*');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('background-color:var(--darkreader-background-6e2029,var(--darkreader-neutral-background))'));
+    assert.ok(block.includes('background-image:none'));
+});
