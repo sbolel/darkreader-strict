@@ -700,3 +700,41 @@ test.each([
     await expect(writeSyncStorage({enabledFor: sites})).rejects.toThrow('Setting cannot fit');
     expect(sync.records).toEqual(original);
 });
+
+test.each([true, false])('a cold worker rereads roots after inventory before removing fragments (getKeys %s)', async (getKeys) => {
+    await writeSyncStorage({enabledFor: sites});
+    const original = structuredClone(sync.records);
+    const updated = {enabledFor: sites.map((site) => `updated-${site}`)};
+    await writeSyncStorage(updated);
+    const concurrent = structuredClone(sync.records);
+    // A second profile's parts arrive before its root. Both generations are in the inventory.
+    sync.records = {...concurrent, ...original, enabledFor_notes: 'unrelated'};
+    const deliverRoot = () => sync.records.enabledFor = concurrent.enabledFor;
+    if (getKeys) {
+        jest.spyOn(sync, 'getKeys').mockImplementationOnce((done) => {
+            done(Object.keys(sync.records));
+            deliverRoot();
+        });
+    } else {
+        Object.assign(sync, {getKeys: undefined});
+        const read = sync.get.bind(sync);
+        jest.spyOn(sync, 'get').mockImplementation((keys, done) => {
+            read(keys, done);
+            if (keys === null) {
+                deliverRoot();
+            }
+        });
+    }
+    await jest.isolateModulesAsync(async () => {
+        const worker = await import('../../../src/background/utils/extension-api');
+        await worker.writeSyncStorage({enabledFor: []});
+        expect(await worker.readSyncStorage({enabledFor: []})).toEqual(updated);
+    });
+    expect(sync.records).toEqual({...concurrent, enabledFor_notes: 'unrelated'});
+
+    // A late orphan from the previous generation is reclaimed on the next save.
+    const stale = `enabledFor_${original.enabledFor.__meta_split_id}_0`;
+    sync.records[stale] = original[stale];
+    await writeSyncStorage(updated);
+    expect(sync.records).toEqual({...concurrent, enabledFor_notes: 'unrelated'});
+});
