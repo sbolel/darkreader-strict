@@ -677,3 +677,26 @@ test.each([false, true])('snapshot retry never mixes generations (changed again 
     }
     expect(error.mock.calls).toEqual(changedAgain ? [['Could not read synchronized settings']] : []);
 });
+
+function storedBytes(records: Record<string, unknown>): number[] {
+    return Object.entries(records).map(([key, value]) => Buffer.byteLength(key) + Buffer.byteLength(JSON.stringify(value)));
+}
+
+test.each([
+    {kind: 'near-quota ASCII', value: 'a'.repeat(101500)},
+    {kind: 'escaped Unicode', value: '"東京\\🤖ä"'.repeat(1024)},
+])('sync packing respects actual stored UTF-8 bytes for $kind', async ({value}) => {
+    sync.QUOTA_BYTES_PER_ITEM = 8192;
+    const data = {enabledFor: [value]};
+    await writeSyncStorage(data);
+    const sizes = storedBytes(sync.records);
+    expect(sizes.length).toBeGreaterThan(1);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(sync.QUOTA_BYTES_PER_ITEM);
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(sync.QUOTA_BYTES);
+    expect(await readSyncStorage({enabledFor: []})).toEqual(data);
+
+    const original = structuredClone(sync.records);
+    sync.QUOTA_BYTES_PER_ITEM = 32;
+    await expect(writeSyncStorage({enabledFor: sites})).rejects.toThrow('Setting cannot fit');
+    expect(sync.records).toEqual(original);
+});
