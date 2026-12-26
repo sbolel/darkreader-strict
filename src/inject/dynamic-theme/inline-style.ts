@@ -345,11 +345,30 @@ function getInlineStyleCacheKey(el: HTMLElement, theme: Theme): string {
     return `${attrKey} ${getThemeKey(theme)}`;
 }
 
+// Custom fixes can bypass the packaged selector checks. Avoid throwing for
+// every element, and release rejected selectors with the corresponding list.
+const invalidInlineSelectors = new WeakMap<string[], Set<string>>();
+
 function shouldIgnoreInlineStyle(element: HTMLElement, selectors: string[]): boolean {
+    let invalid = invalidInlineSelectors.get(selectors);
     for (let i = 0, len = selectors.length; i < len; i++) {
-        const ingnoredSelector = selectors[i];
-        if (element.matches(ingnoredSelector)) {
-            return true;
+        const selector = selectors[i];
+        if (typeof selector !== 'string' || invalid?.has(selector)) {
+            continue;
+        }
+        try {
+            if (element.matches(selector)) {
+                return true;
+            }
+        } catch (error) {
+            if ((error as Error)?.name !== 'SyntaxError') {
+                throw error;
+            }
+            if (!invalid) {
+                invalid = new Set();
+                invalidInlineSelectors.set(selectors, invalid);
+            }
+            invalid.add(selector);
         }
     }
     return false;

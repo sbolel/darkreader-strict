@@ -133,3 +133,8 @@ test('packaged Strict corrections for homedepot.com', async () => {
     assert.ok(block.includes('background-color:yellow!important;color:black!important'));
     assert.ok(block.includes('static-image-grid-tint'));
 });
+
+test('packaged Strict corrections for onet.pl', async () => {
+    const block = await packagedFix('onet.pl');
+    assert.ok(block.includes('IGNORE INLINE STYLE\nsvg[class*="Logotype_logotype"]\n'));
+});
