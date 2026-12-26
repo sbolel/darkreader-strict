@@ -1,7 +1,9 @@
+import type {ColorScheme} from '../definitions';
+
 import {isMatchMediaChangeEventListenerSupported} from './platform';
 
 declare const __TEST__: boolean;
-let override: boolean | null = null;
+let override: ColorScheme | null = null;
 
 let query: MediaQueryList | null = null;
 const onChange: ({matches}: {matches: boolean}) => void = ({matches}) => listeners.forEach((listener) => listener(matches));
@@ -34,12 +36,15 @@ export function stopColorSchemeChangeDetector(): void {
     query = null;
 }
 
-export function emulateColorScheme(colorScheme: 'light' | 'dark'): void {
+export function getColorSchemeOverride(): ColorScheme | null {
+    return override;
+}
+
+export function emulateColorScheme(colorScheme: ColorScheme | null): void {
     if (__TEST__) {
-        const isDark = colorScheme === 'dark';
-        override = isDark;
-        listeners.forEach((l) => l(isDark));
+        override = colorScheme;
+        onChange({matches: isSystemDarkModeEnabled()});
     }
 }
 
-export const isSystemDarkModeEnabled = (): boolean => (__TEST__ && typeof override === 'boolean') ? override : (query || matchMedia('(prefers-color-scheme: dark)')).matches;
+export const isSystemDarkModeEnabled = (): boolean => (__TEST__ && override !== null) ? override === 'dark' : (query || matchMedia('(prefers-color-scheme: dark)')).matches;

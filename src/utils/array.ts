@@ -19,8 +19,9 @@ export function forEach<T>(items: Iterable<T> | ArrayLike<T> | Set<T>, iterator:
 export function find<T>(items: Iterable<T> | ArrayLike<T> | Set<T>, predicate: (item: T) => any): T | undefined {
     if (isArrayLike(items)) {
         for (let i = 0, len = items.length; i < len; i++) {
-            if (predicate(items[i])) {
-                return items[i];
+            const item = items[i];
+            if (predicate(item)) {
+                return item;
             }
         }
     } else {

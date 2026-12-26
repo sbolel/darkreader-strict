@@ -12,7 +12,10 @@ const config = {
     moduleNameMapper: {
         '@plus/(.*)': ['<rootDir>/src/stubs/$1'],
     },
-    transform: {'^.+\\.ts(x?)$': ['ts-jest', {tsconfig: '<rootDir>/tests/unit/tsconfig.json'}]},
+    transform: {
+        '^.+\\.(config|drconf)$': '<rootDir>/tests/unit/security/config-transform.cjs',
+        '^.+\\.ts(x?)$': ['ts-jest', {tsconfig: '<rootDir>/tests/unit/tsconfig.json'}],
+    },
     globals: {
         __FIREFOX_MV2__: false,
         __CHROMIUM_MV2__: false,

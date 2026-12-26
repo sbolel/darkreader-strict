@@ -10,11 +10,12 @@ const __dirname = url.fileURLToPath(new URL('.', import.meta.url));
  * @returns {string}
  */
 function winProgramFiles(relPath) {
-    const x64Path = path.join(process.env.PROGRAMFILES, relPath);
-    if (fs.existsSync(x64Path)) {
-        return x64Path;
+    for (const dir of [process.env.PROGRAMFILES, process.env['ProgramFiles(x86)']]) {
+        if (dir && fs.existsSync(path.join(dir, relPath))) {
+            return path.join(dir, relPath);
+        }
     }
-    return path.join(process.env['ProgramFiles(x86)'], relPath);
+    throw new Error(`Browser executable not found in Program Files: ${relPath}`);
 }
 
 /**
@@ -37,6 +38,9 @@ function linuxAppPath(app) {
  * @returns {Promise<string>}
  */
 export async function getChromePath() {
+    if (process.env.CHROME_BIN) {
+        return process.env.CHROME_BIN;
+    }
     if (process.platform === 'darwin') {
         return '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
     }
@@ -79,6 +83,9 @@ export async function getEdgePath() {
  * @returns {Promise<string>}
  */
 export async function getFirefoxPath() {
+    if (process.env.FIREFOX_BIN) {
+        return process.env.FIREFOX_BIN;
+    }
     if (process.platform === 'darwin') {
         return '/Applications/Firefox Nightly.app/Contents/MacOS/firefox';
     }

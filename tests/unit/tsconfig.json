@@ -1,5 +1,6 @@
 {
     "$schema": "https://json.schemastore.org/tsconfig",
+    "include": ["**/*.ts", "../../src/background/bundled-config.d.ts"],
     "compilerOptions": {
         "target": "ESNext",
         "module": "CommonJS",

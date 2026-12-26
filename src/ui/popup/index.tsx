@@ -95,7 +95,7 @@ if (__DEBUG__) {
 
 declare const __TEST__: boolean;
 if (__TEST__) {
-    const socket = new WebSocket(`ws://localhost:8894`);
+    const socket = new WebSocket('ws://127.0.0.1:8894');
     socket.onopen = async () => {
         socket.send(JSON.stringify({
             data: {
@@ -140,6 +140,9 @@ if (__TEST__) {
                     check();
                     break;
                 }
+                case 'popup-has-element':
+                    respond({id, data: Boolean(document.querySelector(data))});
+                    break;
                 case 'popup-saveFile': {
                     const {name, content} = data;
                     saveFile(name, content);

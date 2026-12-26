@@ -1,5 +1,6 @@
 declare const __DEBUG__: boolean;
 declare const __LOG__: 'info' | 'warn' | 'assert';
+declare const __LOG_PORT__: number;
 
 let socket: WebSocket | null = null;
 let messageQueue: string[] = [];
@@ -7,7 +8,7 @@ function createSocket(): void {
     if (socket) {
         return;
     }
-    const newSocket = new WebSocket(`ws://localhost:${9000}`);
+    const newSocket = new WebSocket(`ws://localhost:${__LOG_PORT__}`);
     socket = newSocket;
     newSocket.addEventListener('open', () => {
         messageQueue.forEach((message) => newSocket.send(message));

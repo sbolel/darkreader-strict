@@ -323,16 +323,13 @@ describe('Style override', () => {
         ]);
     });
 
-    it('should keep style proxy after theme rebuild', async () => {
-        if (product === 'firefox') {
-            return;
-        }
+    it('should theme a CSSOM rule inserted after a theme rebuild', async () => {
         await loadTestPage({
             '/': multiline(
                 '<!DOCTYPE html>',
                 '<html>',
                 '<head>',
-                '    <style class="testcase-style"></style>',
+                '    <style class="testcase-style">.target { color: red; }</style>',
                 '</head>',
                 '<body>',
                 '    <div class="target">Proxy</div>',
@@ -341,12 +338,13 @@ describe('Style override', () => {
             ),
         });
 
-        await pageUtils.evaluateScript(() => {
-            document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
-            document.dispatchEvent(new CustomEvent('__darkreader__stylesheetProxy__arg', {
-                detail: {enableStyleSheetsProxy: true, enableCustomElementRegistryProxy: true},
-            }));
-        });
+        await backgroundUtils.changeSettings({enabled: false});
+        await expectStyles([['.target', 'color', 'rgb(255, 0, 0)']]);
+        await Promise.all([
+            awaitForEvent('darkreader-dynamic-theme-ready-/'),
+            backgroundUtils.changeSettings({enabled: true}),
+        ]);
+        await expectStyles([['.target', 'color', 'rgb(255, 26, 26)']]);
 
         await pageUtils.evaluateScript(() => {
             const style = document.querySelector('.testcase-style') as HTMLStyleElement;

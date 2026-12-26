@@ -3,8 +3,10 @@ import {m} from 'malevic';
 import type {ViewProps} from '../../../definitions';
 import {getLocalMessage} from '../../../utils/locales';
 import {isChromium} from '../../../utils/platform';
+import {isRestrictedForTheming} from '../../../utils/sensitive-url';
 import {isURLEnabled, isPDF, isLocalFile} from '../../../utils/url';
 import {ControlGroup} from '../../controls';
+import {getProtectedPageMessage} from '../../utils';
 import SiteToggle from '../components/site-toggle';
 
 export default function SiteToggleGroup(props: ViewProps) {
@@ -14,7 +16,9 @@ export default function SiteToggleGroup(props: ViewProps) {
     const {isDarkThemeDetected, isProtected, isInDarkList} = tab;
     let descriptionText = '';
 
-    if (isFile && !props.data.isAllowedFileSchemeAccess) {
+    if (isRestrictedForTheming(tab.url)) {
+        descriptionText = getProtectedPageMessage(tab.url);
+    } else if (isFile && !props.data.isAllowedFileSchemeAccess) {
         descriptionText = getLocalMessage('local_files_forbidden');
     } else if (isPDF(tab.url)) {
         descriptionText = isPageEnabled ? 'Enabled for PDF files' : 'Disabled for PDF files';
@@ -23,7 +27,7 @@ export default function SiteToggleGroup(props: ViewProps) {
     } else if (isPageEnabled) {
         descriptionText = 'Enabled for current website';
     } else if (isProtected) {
-        descriptionText = getLocalMessage('page_protected');
+        descriptionText = getProtectedPageMessage(tab.url);
     } else if (isInDarkList) {
         descriptionText = getLocalMessage('page_in_dark_list');
     } else {

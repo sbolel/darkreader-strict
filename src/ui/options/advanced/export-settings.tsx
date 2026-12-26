@@ -4,9 +4,11 @@ import type {ViewProps} from '../../../definitions';
 import {Button, ControlGroup} from '../../controls';
 import {saveFile} from '../../utils';
 
+import {writeSettingsBackup} from './settings-backup';
+
 export function ExportSettings(props: ViewProps): Malevic.Child {
     function exportSettings() {
-        saveFile('Dark-Reader-Settings.json', JSON.stringify(props.data.settings, null, 4));
+        saveFile('Dark-Reader-Settings.json', writeSettingsBackup(props.data.settings));
     }
 
     return (

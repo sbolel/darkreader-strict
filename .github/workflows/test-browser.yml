@@ -57,23 +57,26 @@ jobs:
 
     steps:
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Chrome
+        id: chrome
         if: ${{ matrix.chrome }}
-        uses: browser-actions/setup-chrome@latest
+        uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4 # v2.2.0
         with:
           chrome-version: ${{ matrix.chrome }}
 
       - name: Configure Karma with path to Chrome executable
         if: ${{ matrix.chrome }}
+        env:
+          INSTALLED_CHROME: ${{ steps.chrome.outputs.chrome-path }}
         run: |
-          chrome --version
-          { echo CHROME_BIN="$(which chrome)"; echo CHROME_TEST=1; } | tee -a "$GITHUB_ENV"
+          "$INSTALLED_CHROME" --version
+          printf 'CHROME_BIN=%s\nCHROME_TEST=1\n' "$INSTALLED_CHROME" >> "$GITHUB_ENV"
 
       - name: Install Firefox
         if: ${{ matrix.firefox }}
-        uses: browser-actions/setup-firefox@latest
+        uses: browser-actions/setup-firefox@0bc507ddf224827e3b1af68e014d5e42ab93e795 # v1.7.2
         with:
           firefox-version: ${{ matrix.firefox }}
       - name: Configure Karma with path to Firefox executable
@@ -83,41 +86,40 @@ jobs:
           { echo FIREFOX_BIN="$(which firefox)"; echo FIREFOX_TEST=1; } | tee -a "$GITHUB_ENV"
 
       - name: Node setup
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ inputs.node_version || '22.x' }}
           cache: npm
 
       - name: Install NPM dependencies
+        id: dependencies
         run: npm ci
 
-      - name: Deps
-        run: cat package-lock.json
-
       - name: Run injection tests
-        run: npm run test:inject -- --ci --json --outputFile=test-results-inject.json
+        shell: bash
+        run: npm run test:inject -- --ci 2>&1 | tee test-results-inject.log
 
-      - name: Run browser tests on Chromium MV2 build
-        if: ${{ matrix.chrome }}
-        uses: coactions/setup-xvfb@v1
-        with:
-          run: npm run test:chrome -- --json --outputFile=test-results-chrome.json
+      - name: Compile Chromium MV2
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && matrix.chrome }}
+        run: node tasks/cli.js build --debug --chrome-mv2
 
       - name: Run browser tests on Chromium MV3 build
-        if: ${{ matrix.chrome }}
-        uses: coactions/setup-xvfb@v1
-        with:
-          run: npm run test:chrome-mv3 -- --json --outputFile=test-results-chrome-mv3.json
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && matrix.chrome }}
+        shell: bash
+        env:
+          CHROME_CHANNEL: ${{ matrix.chrome }}
+        run: bash tests/browser/run-chrome-mv3-ci.sh
 
       - name: Run browser tests on Firefox MV2 build
-        if: ${{ matrix.firefox }}
-        uses: coactions/setup-xvfb@v1
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && matrix.firefox }}
+        uses: coactions/setup-xvfb@b6b4fcfb9f5a895edadc3bc76318fae0ac17c8b3 # v1.0.1
         with:
           run: npm run test:firefox -- --json --outputFile=test-results-firefox-mv2.json
 
       - name: Upload test results
-        uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results-chrome-${{ matrix.chrome }}-firefox-${{ matrix.firefox }}-coverage-${{ matrix.coverage }}
           path: test-results-*
-          retention-days: ${{ inputs.test_results_retention_days }}
+          retention-days: ${{ inputs.test_results_retention_days || '7' }}

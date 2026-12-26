@@ -21,6 +21,15 @@ async function loadBasicPage(header = 'E2E test page') {
 }
 
 describe('Test environment', () => {
+    it('themes the fixture host and keeps localhost unthemed', async () => {
+        await loadBasicPage();
+        await emulateColorScheme('light');
+        await expectPageStyles(expect, ['h1', 'color', 'rgb(255, 26, 26)']);
+        await loadExcludedPage();
+        await expectPageStyles(expect, ['h1', 'color', 'rgb(255, 0, 0)']);
+        expect(await pageUtils.evaluateScript(() => document.documentElement.hasAttribute('data-darkreader-mode'))).toBe(false);
+    });
+
     it('should turn On/Off', async () => {
         await loadBasicPage();
 

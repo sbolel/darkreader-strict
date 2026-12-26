@@ -6,7 +6,7 @@ import {isFirefox} from '../../../../utils/platform';
 import {isURLInList} from '../../../../utils/url';
 import {Button, Toggle} from '../../../controls';
 import {SettingsIcon} from '../../../icons';
-import {openExtensionPage} from '../../../utils';
+import {getProtectedPageMessage, openExtensionPage} from '../../../utils';
 import CustomSettingsToggle from '../custom-settings-toggle';
 import EngineSwitch from '../engine-switch';
 import FontSettings from '../font-settings';
@@ -41,7 +41,7 @@ export default function MoreSettings({data, actions, fonts}: ExtWrapper & {fonts
                 <CustomSettingsToggle data={data} actions={actions} />
                 {tab.isProtected ? (
                     <p class="more-settings__description more-settings__description--warning">
-                        {getLocalMessage('page_protected').replace(/\n/g, ' ')}
+                        {getProtectedPageMessage(tab.url).replace(/\n/g, ' ')}
                     </p>
                 ) : tab.isInDarkList ? (
                     <p class="more-settings__description more-settings__description--warning">

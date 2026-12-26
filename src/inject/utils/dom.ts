@@ -25,7 +25,7 @@ export function createNodeAsap({
     selectTarget,
     createTarget,
     isTargetMutation,
-}: CreateNodeAsapParams): void {
+}: CreateNodeAsapParams): (() => void) | undefined {
     const target = selectTarget();
     if (target) {
         const prev = selectNode();
@@ -65,6 +65,7 @@ export function createNodeAsap({
             // readystatechange event is not cancellable and does not bubble
             document.addEventListener('readystatechange', ready);
             observer.observe(document, {childList: true, subtree: true});
+            return unsubscribe;
         }
     }
 }

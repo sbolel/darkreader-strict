@@ -1,13 +1,11 @@
 import {canInjectScript, keepListeningToEvents} from '../background/utils/extension-api';
-import type {ColorScheme, DebugMessageBGtoCS, DebugMessageBGtoUI, DebugMessageCStoBG, ExtensionData, News, UserSettings} from '../definitions';
-import {getHelpURL, UNINSTALL_URL} from '../utils/links';
-import {emulateColorScheme, isSystemDarkModeEnabled} from '../utils/media-query';
+import type {ColorScheme, DebugMessageBGtoCS, DebugMessageBGtoUI, DebugMessageCStoBG, ExtensionData, UserSettings} from '../definitions';
+import {emulateColorScheme, getColorSchemeOverride, isSystemDarkModeEnabled} from '../utils/media-query';
 import {DebugMessageTypeBGtoCS, DebugMessageTypeBGtoUI, DebugMessageTypeCStoBG} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 
 import {Extension} from './extension';
 import {makeChromiumHappy} from './make-chromium-happy';
-import {setNewsForTesting} from './newsmaker';
 import {ASSERT} from './utils/log';
 import {sendLog} from './utils/sendLog';
 
@@ -40,12 +38,11 @@ type TestMessage = {
     type: 'firefox-getColorScheme';
     id: number;
 } | {
-    type: 'firefox-emulateColorScheme';
-    data: ColorScheme;
+    type: 'firefox-getColorSchemeOverride';
     id: number;
 } | {
-    type: 'setNews';
-    data: News[];
+    type: 'firefox-emulateColorScheme';
+    data: ColorScheme | null;
     id: number;
 };
 
@@ -67,7 +64,13 @@ declare const __CHROMIUM_MV3__: boolean;
 
 if (__CHROMIUM_MV3__) {
     chrome.runtime.onInstalled.addListener(async () => {
-        Extension.isFirstLoad = true;
+        for (const name of ['wakeup-alarm', 'newsmaker', 'network']) {
+            chrome.alarms?.clear(name);
+        }
+        const legacy = await chrome.scripting.getRegisteredContentScripts({ids: ['stylesheet-proxy', 'content-scripts']});
+        if (legacy.length > 0) {
+            await chrome.scripting.unregisterContentScripts({ids: legacy.map(({id}) => id)});
+        }
     });
     keepListeningToEvents();
 }
@@ -87,7 +90,7 @@ if (__WATCH__) {
         const socket = new WebSocket(`ws://localhost:${PORT}`);
         const send = (message: {type: string}) => socket.send(JSON.stringify(message));
         socket.onmessage = (e) => {
-            chrome.alarms.onAlarm.removeListener(socketAlarmListener);
+            chrome.alarms?.onAlarm.removeListener(socketAlarmListener);
 
             const message = JSON.parse(e.data);
             if (message.type.startsWith('reload:')) {
@@ -120,20 +123,12 @@ if (__WATCH__) {
             }
         };
         socket.onclose = () => {
-            chrome.alarms.onAlarm.addListener(socketAlarmListener);
-            chrome.alarms.create(ALARM_NAME, {delayInMinutes: PING_INTERVAL_IN_MINUTES});
+            chrome.alarms?.onAlarm.addListener(socketAlarmListener);
+            chrome.alarms?.create(ALARM_NAME, {delayInMinutes: PING_INTERVAL_IN_MINUTES});
         };
     };
 
     listen();
-} else if (!__DEBUG__ && !__TEST__) {
-    chrome.runtime.onInstalled.addListener(({reason}) => {
-        if (reason === 'install') {
-            chrome.tabs.create({url: getHelpURL()});
-        }
-    });
-
-    chrome.runtime.setUninstallURL(UNINSTALL_URL);
 }
 
 if (__TEST__) {
@@ -141,7 +136,7 @@ if (__TEST__) {
     chrome.tabs.create({url: chrome.runtime.getURL('/ui/popup/index.html'), active: false});
     chrome.tabs.create({url: chrome.runtime.getURL('/ui/devtools/index.html'), active: false});
 
-    const socket = new WebSocket(`ws://localhost:8894`);
+    const socket = new WebSocket('ws://127.0.0.1:8894');
     socket.onopen = async () => {
         // Wait for extension to start
         await extension;
@@ -153,10 +148,10 @@ if (__TEST__) {
             id: null,
         }));
     };
-    socket.onmessage = (e) => {
+    socket.onmessage = async (e) => {
+        const message: TestMessage = JSON.parse(e.data);
+        const {id, type} = message;
         try {
-            const message: TestMessage = JSON.parse(e.data);
-            const {id, type} = message;
             const respond = (data?: ExtensionData | string | boolean | {[key: string]: string} | null) => socket.send(JSON.stringify({
                 data,
                 id,
@@ -164,7 +159,7 @@ if (__TEST__) {
 
             switch (type) {
                 case 'changeSettings':
-                    Extension.changeSettings(message.data);
+                    await Extension.changeSettings(message.data);
                     respond();
                     break;
                 case 'collectData':
@@ -186,13 +181,14 @@ if (__TEST__) {
                     chrome.storage[region].get(keys as any, respond);
                     break;
                 }
-                case 'setNews':
-                    setNewsForTesting(message.data);
-                    respond();
-                    break;
                 case 'firefox-getColorScheme': {
                     ASSERT('Firefox-specific function', isFirefox);
                     respond(isSystemDarkModeEnabled() ? 'dark' : 'light');
+                    break;
+                }
+                case 'firefox-getColorSchemeOverride': {
+                    ASSERT('Firefox-specific function', isFirefox);
+                    respond(getColorSchemeOverride());
                     break;
                 }
                 case 'firefox-emulateColorScheme': {
@@ -203,7 +199,7 @@ if (__TEST__) {
                 }
             }
         } catch (err) {
-            socket.send(JSON.stringify({error: String(err), original: e.data}));
+            socket.send(JSON.stringify({id, error: String(err)}));
         }
     };
 
@@ -257,5 +253,4 @@ function writeInstallationVersion(
 
 chrome.runtime.onInstalled.addListener((details) => {
     writeInstallationVersion(chrome.storage.local, details);
-    writeInstallationVersion(chrome.storage.sync, details);
 });

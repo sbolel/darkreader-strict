@@ -157,13 +157,87 @@ const supportedColorFuncs = [
     'oklch',
 ];
 
-export function parse($color: string): RGBA | null {
+const cssNumber = '[+-]?(?:\\d*\\.\\d+|\\d+)(?:e[+-]?\\d+)?';
+const colorChannel = new RegExp(`^(${cssNumber})(%?)$`);
+const hueAngle = new RegExp(`^(${cssNumber})(deg|grad|rad|turn)?$`);
+const hueUnits = {deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360};
+const legacyColorFunction = /^(rgb|rgba|hsl|hsla)\((.*)\)$/s;
+
+function parseThemeChannel(token: string, range: number, percentageOnly = false): number | null {
+    const match = colorChannel.exec(token);
+    if (!match || (percentageOnly && !match[2])) {
+        return null;
+    }
+    const value = Number(match[1]);
+    return Number.isFinite(value) ? (match[2] ? value * range / 100 : value) : null;
+}
+
+function parseLegacyThemeFunction(name: string, args: string): RGBA | null {
+    const commaSyntax = args.includes(',');
+    const slashParts = args.split('/');
+    const channels = commaSyntax ? args.split(',').map((token) => token.trim()) : slashParts[0].trim().split(/\s+/);
+    const alpha = commaSyntax ? (channels.length === 4 ? channels.pop() : undefined) : slashParts[1]?.trim();
+    if (channels.length !== 3 || slashParts.length > (commaSyntax ? 1 : 2)) {
+        return null;
+    }
+    const a = alpha === undefined ? 1 : parseThemeChannel(alpha, 1);
+    if (a == null) {
+        return null;
+    }
+    if (name.startsWith('rgb')) {
+        if (commaSyntax && channels.some((token) => token.endsWith('%') !== channels[0].endsWith('%'))) {
+            return null;
+        }
+        const [r, g, b] = channels.map((token) => parseThemeChannel(token, 255));
+        return r == null || g == null || b == null ? null : {r, g, b, a};
+    }
+    const [angle, saturation, lightness] = channels;
+    const hue = hueAngle.exec(angle);
+    const s = parseThemeChannel(saturation, 1, true);
+    const l = parseThemeChannel(lightness, 1, true);
+    if (!hue || s == null || l == null) {
+        return null;
+    }
+    const unit = (hue[2] || 'deg') as keyof typeof hueUnits;
+    const degrees = Number(hue[1]) * hueUnits[unit];
+    if (!Number.isFinite(degrees)) {
+        return null;
+    }
+    const h = ((degrees % 360) + 360) % 360;
+    return hslToRGB({h, s: Math.max(0, Math.min(1, s)), l: Math.max(0, Math.min(1, l)), a});
+}
+
+// Settings use six hex digits for opaque colors and eight for byte-rounded alpha.
+export function normalizeThemeColor(value: string, allowDOM = false): string | null {
+    const css = value.trim().toLowerCase();
+    const legacy = legacyColorFunction.exec(css);
+    let color = legacy ? parseLegacyThemeFunction(legacy[1], legacy[2]) : parse(css, false);
+    if (!color && allowDOM && globalThis.CSS?.supports('color', css)) {
+        const name = /^[a-z-]+(?=\()/.exec(css)?.[0];
+        if (name === 'light-dark') {
+            color = parseColorWithCache(css);
+        } else if (legacy || (name && supportedColorFuncs.includes(name))) {
+            color = domParseColor(css);
+        }
+    }
+    if (!color) {
+        return null;
+    }
+    const {r, g, b, a = 1} = color;
+    if (![r, g, b, a].every(Number.isFinite)) {
+        return null;
+    }
+    const byte = (channel: number) => Math.max(0, Math.min(255, Math.round(channel)));
+    return rgbToHexString({r: byte(r), g: byte(g), b: byte(b), a: byte(a * 255) / 255});
+}
+
+export function parse($color: string, allowDOM = true): RGBA | null {
     const c = $color.trim().toLowerCase();
     if (c.includes('(from ')) {
         if (c.indexOf('(from') !== c.lastIndexOf('(from')) {
             return null;
         }
-        return domParseColor(c);
+        return allowDOM ? domParseColor(c) : null;
     }
 
     if (c.match(rgbMatch)) {
@@ -171,7 +245,7 @@ export function parse($color: string): RGBA | null {
             if (c.lastIndexOf('rgb') > 0) {
                 return null;
             }
-            return domParseColor(c);
+            return allowDOM ? domParseColor(c) : null;
         }
         return parseRGB(c);
     }
@@ -202,10 +276,10 @@ export function parse($color: string): RGBA | null {
             (fn) => c.startsWith(fn) && c[fn.length] === '(' && c.lastIndexOf(fn) === 0
         )
     ) {
-        return domParseColor(c);
+        return allowDOM ? domParseColor(c) : null;
     }
 
-    if (c.startsWith('light-dark(') && c.endsWith(')')) {
+    if (allowDOM && c.startsWith('light-dark(') && c.endsWith(')')) {
         // light-dark([color()], [color()])
         const match = c.match(/^light-dark\(\s*([a-z]+(\(.*\))?),\s*([a-z]+(\(.*\))?)\s*\)$/);
         if (match) {
@@ -680,10 +754,18 @@ function domParseColor($color: string) {
         canvas.width = 1;
         canvas.height = 1;
         context = canvas.getContext('2d', {willReadFrequently: true})!;
+        context.globalCompositeOperation = 'copy';
     }
+    context.fillStyle = '#000000';
     context.fillStyle = $color;
+    if (context.fillStyle === '#000000') {
+        context.fillStyle = '#ffffff';
+        context.fillStyle = $color;
+        if (context.fillStyle === '#ffffff') {
+            return null;
+        }
+    }
     context.fillRect(0, 0, 1, 1);
-    const d = context.getImageData(0, 0, 1, 1).data;
-    const color = `rgba(${d[0]}, ${d[1]}, ${d[2]}, ${(d[3] / 255).toFixed(2)})`;
-    return parseRGB(color);
+    const [r, g, b, a] = context.getImageData(0, 0, 1, 1).data;
+    return {r, g, b, a: a / 255};
 }

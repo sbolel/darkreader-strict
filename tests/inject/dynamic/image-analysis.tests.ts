@@ -1,9 +1,10 @@
 import '../support/polyfills';
+import {setFetchMethod} from '../../../src/api/fetch';
 import {DEFAULT_THEME} from '../../../src/defaults';
 import type {DynamicThemeFix} from '../../../src/definitions';
+import {getSVGFilterMatrixValue} from '../../../src/generators/svg-filter';
 import {createOrUpdateDynamicTheme, removeDynamicTheme} from '../../../src/inject/dynamic-theme';
 import {getImageDetails} from '../../../src/inject/dynamic-theme/image';
-import {resetChromeRuntimeMessageStub, stubBackgroundFetchResponse, stubChromeRuntimeMessage} from '../support/background-stub';
 import {getEchoURL} from '../support/echo-client';
 import {multiline, timeout, waitForEvent} from '../support/test-utils';
 
@@ -26,12 +27,6 @@ afterEach(() => {
 
 function svgToDataURL(svg: string) {
     return `data:image/svg+xml;base64,${btoa(svg)}`;
-}
-
-function crossOriginImageURL(svg: string) {
-    const url = getEchoURL(svg, 'image/svg+xml');
-    stubBackgroundFetchResponse(url, svgToDataURL(svg));
-    return url;
 }
 
 function getSVGImageCSS(svg: string, width: number, height: number, selector: string) {
@@ -102,6 +97,34 @@ async function urlToImage(url: string) {
         image.onerror = () => reject(`Unable to load image ${url}`);
         image.src = url;
     });
+}
+
+async function expectFilteredSVG(background: string, width: number, height: number, filterTheme = theme) {
+    const filterURL = /url\("(blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\)/.exec(background)?.[1];
+    expect(filterURL).toBeDefined();
+    if (!filterURL) {
+        return;
+    }
+    const response = await fetch(filterURL);
+    const svg = new DOMParser().parseFromString(await response.text(), 'image/svg+xml').documentElement;
+    expect(svg.localName).toBe('svg');
+    expect(svg.getAttribute('width')).toBe(String(width));
+    expect(svg.getAttribute('height')).toBe(String(height));
+    expect(svg.querySelector('feColorMatrix')?.getAttribute('values')).toBe(getSVGFilterMatrixValue(filterTheme));
+    expect(svg.querySelector('image')?.getAttribute('filter')).toBe('url(#darkreader-image-filter)');
+}
+
+async function waitForBackgroundImage(selector: string, deadline: number, expected: string, matches: (value: string) => boolean) {
+    const element = container.querySelector(selector)!;
+    let observed = getComputedStyle(element).backgroundImage;
+    while (!matches(observed) && performance.now() < deadline) {
+        await timeout(20);
+        observed = getComputedStyle(element).backgroundImage;
+    }
+    if (!matches(observed)) {
+        throw new Error(`${selector} background-image: expected ${expected}, observed ${observed}`);
+    }
+    return observed;
 }
 
 async function getBgImageInfo(bgImageValue: string) {
@@ -270,12 +293,39 @@ describe('IMAGE ANALYSIS', () => {
         container.innerHTML = multiline(
             '<style>',
             getSVGImageCSS(images.largeLightImage, 320, 320, 'h1'),
+            getSVGImageCSS(images.darkTransparentIcon, 16, 16, 'i'),
             '</style>',
-            '<h1>Light background</h1>',
+            '<h1>Light background</h1><i></i>',
         );
-        createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        const bgImageValue = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const heading = container.querySelector('h1')!;
+        const originalBackground = getComputedStyle(heading).backgroundImage;
+        const originalIcon = getComputedStyle(container.querySelector('i')!).backgroundImage;
+        const largeImageURL = svgToDataURL(images.largeLightImage);
+
+        // Let the icon's stylesheet update finish while the large image is still waiting to load.
+        let loadLargeImage: (() => void) | undefined;
+        const setImageSource = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src')!.set!;
+        const imageSourceSpy = spyOnProperty(HTMLImageElement.prototype, 'src', 'set').and.callFake(function (this: HTMLImageElement, url: string) {
+            if (url === largeImageURL) {
+                loadLargeImage = () => setImageSource.call(this, url);
+            } else {
+                setImageSource.call(this, url);
+            }
+        });
+
+        const deadline = performance.now() + 3000;
+        try {
+            createOrUpdateDynamicTheme(theme, null, false);
+            const filteredIcon = await waitForBackgroundImage('i', deadline, 'a filtered icon', (value) => value !== 'none' && value !== originalIcon);
+            expect(loadLargeImage).toBeDefined();
+            expect(getComputedStyle(heading).backgroundImage).toBe(originalBackground);
+            await expectFilteredSVG(filteredIcon, 8, 8, {...theme, sepia: theme.sepia + 10});
+        } finally {
+            imageSourceSpy.and.callThrough();
+            loadLargeImage?.();
+        }
+
+        const bgImageValue = await waitForBackgroundImage('h1', deadline, 'none', (value) => value === 'none');
         expect(bgImageValue).toBe('none');
     });
 
@@ -308,9 +358,12 @@ describe('IMAGE ANALYSIS', () => {
             '</style>',
             '<h1>Weird color <strong>Power</strong>!</h1>',
         );
+        const original = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const expected = /^url\("(?:blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/;
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\("blob:.*"\), linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\)$/);
+        const background = await waitForBackgroundImage('h1', performance.now() + 3000, 'the filtered SVG followed by the darkened gradient',
+            (value) => value !== original && expected.test(value));
+        await expectFilteredSVG(background, 8, 8);
     });
 
     it('should handle background-image with non-base64 data URL', async () => {
@@ -320,12 +373,15 @@ describe('IMAGE ANALYSIS', () => {
             '</style>',
             '<h1>Weird color <strong>Power</strong>!</h1>',
         );
+        const original = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        const expected = /^url\("(?:blob:[^"]+|data:image\/svg\+xml;base64,[^"]+)"\)$/;
         createOrUpdateDynamicTheme(theme, null, false);
-        await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\("blob:.*"\)$/);
+        const background = await waitForBackgroundImage('h1', performance.now() + 3000, 'a single filtered SVG URL',
+            (value) => value !== original && expected.test(value));
+        await expectFilteredSVG(background, 6, 3, {...theme, sepia: theme.sepia + 10});
     });
 
-    it('should handle background-image with URL and gradient (revered)', async () => {
+    it('should handle background-image with URL and gradient in reverse order', async () => {
         container.innerHTML = multiline(
             '<style>',
             `    h1 { background-image: linear-gradient(red, white), url("${svgToDataURL(images.lightIcon)}");`,
@@ -335,7 +391,9 @@ describe('IMAGE ANALYSIS', () => {
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
         await timeout(500);
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\), url\("blob:.*"\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^linear-gradient\(rgb\(204, 0, 0\), rgb\(0, 0, 0\)\), url\("[^"]+"\)$/);
+        await expectFilteredSVG(background, 8, 8);
     });
 
     it('should handle background-image with empty URLs', async () => {
@@ -347,7 +405,32 @@ describe('IMAGE ANALYSIS', () => {
         );
         createOrUpdateDynamicTheme(theme, null, false);
         await waitForEvent('__darkreader__test__asyncQueueComplete');
-        expect(getComputedStyle(container.querySelector('h1')!).backgroundImage).toMatch(/^url\(""\), url\(""\), url\("blob:.*"\)$/);
+        const background = getComputedStyle(container.querySelector('h1')!).backgroundImage;
+        expect(background).toMatch(/^url\(""\), url\(""\), url\("[^"]+"\)$/);
+        await expectFilteredSVG(background, 8, 8);
+    });
+
+    it('renders a cross-origin icon through the standalone fetch callback', async () => {
+        const url = getEchoURL(images.darkTransparentIcon, 'image/svg+xml');
+        const fetchImage = jasmine.createSpy('fetchImage').and.callFake(async () =>
+            new Response(images.darkTransparentIcon, {headers: {'Content-Type': 'image/svg+xml'}}));
+        container.innerHTML = multiline(
+            '<style>',
+            `i { background-image: url("${url}"); }`,
+            '</style>',
+            '<i></i>',
+        );
+        const original = getComputedStyle(container.querySelector('i')!).backgroundImage;
+        setFetchMethod(fetchImage);
+        try {
+            createOrUpdateDynamicTheme(theme, null, false);
+            const image = await waitForBackgroundImage('i', performance.now() + 3000, 'a filtered icon',
+                (value) => value !== 'none' && value !== original);
+            expect(fetchImage).toHaveBeenCalledOnceWith(url);
+            await expectFilteredSVG(image, 8, 8, {...theme, sepia: theme.sepia + 10});
+        } finally {
+            setFetchMethod(null!);
+        }
     });
 
     describe('cross-origin images', () => {
@@ -355,13 +438,12 @@ describe('IMAGE ANALYSIS', () => {
         let lightURL: string;
 
         beforeEach(() => {
-            stubChromeRuntimeMessage();
-            darkURL = crossOriginImageURL(images.darkTransparentIcon);
-            lightURL = crossOriginImageURL(images.lightTransparentIcon);
+            darkURL = getEchoURL(images.darkTransparentIcon, 'image/svg+xml');
+            lightURL = getEchoURL(images.lightTransparentIcon, 'image/svg+xml');
         });
-        afterEach(() => resetChromeRuntimeMessageStub());
 
-        it('should apply filters to dark icons', async () => {
+        it('should retain a dark icon without fetching it for analysis', async () => {
+            const fetch = spyOn(window, 'fetch').and.callThrough();
             container.innerHTML = multiline(
                 '<style>',
                 '    i {',
@@ -377,8 +459,10 @@ describe('IMAGE ANALYSIS', () => {
             );
             createOrUpdateDynamicTheme(theme, null, false);
             await waitForEvent('__darkreader__test__asyncQueueComplete');
-            const filter = getComputedStyle(container.querySelector('i')!).filter;
-            expect(filter).toBe('invert(1) hue-rotate(180deg) contrast(0.9)');
+            const style = getComputedStyle(container.querySelector('i')!);
+            expect(style.backgroundImage).toBe(`url("${darkURL}")`);
+            expect(style.filter).toBe('none');
+            expect(fetch).not.toHaveBeenCalled();
         });
 
         it('should not apply filters to light icons', async () => {
@@ -401,7 +485,7 @@ describe('IMAGE ANALYSIS', () => {
             expect(filter).toBe('none');
         });
 
-        it('should handle icons in @media correctly', async () => {
+        it('should retain the active cross-origin icon when an inactive media rule has another image', async () => {
             container.innerHTML = multiline(
                 '<style>',
                 '    i {',
@@ -422,8 +506,9 @@ describe('IMAGE ANALYSIS', () => {
             );
             createOrUpdateDynamicTheme(theme, null, false);
             await waitForEvent('__darkreader__test__asyncQueueComplete');
-            const filter = getComputedStyle(container.querySelector('i')!).filter;
-            expect(filter).toBe('invert(1) hue-rotate(180deg) contrast(0.9)');
+            const style = getComputedStyle(container.querySelector('i')!);
+            expect(style.backgroundImage).toBe(`url("${darkURL}")`);
+            expect(style.filter).toBe('none');
         });
     });
 });

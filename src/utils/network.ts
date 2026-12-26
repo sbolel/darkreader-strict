@@ -1,5 +1,5 @@
-import {isFirefox} from './platform';
-import {getDuration} from './time';
+import {canUseDiskCache, isExtension, isFirefox} from './platform';
+import {isLocalHostname} from './sensitive-url';
 
 declare const __TEST__: boolean;
 
@@ -9,11 +9,24 @@ declare global {
     }
 }
 
-async function getOKResponse(url: string, mimeType: string | undefined, origin: string | undefined, forceCache: boolean | undefined): Promise<Response> {
+function canCacheRequest(url: string, origin?: string): boolean {
+    if (!origin || (isExtension && !canUseDiskCache())) {
+        return false;
+    }
+    try {
+        const target = new URL(url);
+        return (target.protocol === 'https:' || target.protocol === 'http:') &&
+            !target.username && !target.password && target.origin === origin;
+    } catch {
+        return false;
+    }
+}
+
+async function getOKResponse(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<Response> {
+    const cache: RequestCache = forceCache === true && canCacheRequest(url, origin) ? 'force-cache' : 'no-store';
     const sameOrigin = origin && url.startsWith(`${origin}/`);
-    const cache: RequestCache = forceCache === false || !sameOrigin ? 'no-store' : 'force-cache';
     const credentials = sameOrigin ? undefined : 'omit';
-    const redirect = mimeType === 'text/css' ? (sameOrigin ? 'manual' : undefined) : 'error';
+    const redirect = mimeType === 'text/css' ? (isFirefox && sameOrigin ? 'manual' : undefined) : 'error';
     // const targetAddressSpace = __TEST__ || sameOrigin ? undefined : 'public';
     let response = await fetch(
         url,
@@ -26,13 +39,14 @@ async function getOKResponse(url: string, mimeType: string | undefined, origin: 
         },
     );
 
-    if (response.type === 'opaqueredirect') {
+    if (isFirefox && response.type === 'opaqueredirect') {
         response = await fetch(
             url,
             {
-                cache,
+                // The location behind an opaque redirect is unknown.
+                cache: 'no-store',
                 credentials: 'omit',
-                referrer: origin,
+                referrerPolicy: 'no-referrer',
             },
         );
     }
@@ -42,16 +56,19 @@ async function getOKResponse(url: string, mimeType: string | undefined, origin: 
         return response;
     }
 
-    const contentType = response.headers.get('Content-Type');
-    if (mimeType && !(contentType === mimeType || contentType?.startsWith(`${mimeType};`))) {
-        throw new Error(`Mime type mismatch when loading ${url}`);
-    }
-
-    if (response.redirected && response.url && shouldIgnoreCors(new URL(response.url))) {
+    if (response.redirected && (!response.url || shouldIgnoreCors(new URL(response.url)))) {
+        void response.body?.cancel().catch(() => {});
         throw new Error('Cross-origin limit reached');
     }
 
+    const contentType = response.headers.get('Content-Type');
+    if (mimeType && !(contentType === mimeType || contentType?.startsWith(`${mimeType};`))) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error(`Mime type mismatch when loading ${url}`);
+    }
+
     if (!response.ok) {
+        void response.body?.cancel().catch(() => {});
         throw new Error(`Unable to load ${url} ${response.status} ${response.statusText}`);
     }
 
@@ -84,78 +101,16 @@ export async function loadAsText(url: string, mimeType?: string, origin?: string
     return await response.text();
 }
 
-const FAILURE_THRESHOLD = 16;
-const FAILURE_TTL = getDuration({minutes: 10});
-const failureCounters = new Map<string, number>();
-const failureExpires = new Map<string, number>();
-
-export function hasTooManyFailures(origin: string): boolean {
-    const failures = failureCounters.get(origin);
-    if (failures == null) {
-        return false;
-    }
-    if (Date.now() > (failureExpires.get(origin) ?? 0)) {
-        failureCounters.delete(origin);
-        failureExpires.delete(origin);
-        return false;
-    }
-    return failures >= FAILURE_THRESHOLD;
+export function hasTooManyFailures(_origin: string): boolean {
+    return false;
 }
 
-export function countRequestFailure(origin: string): void {
-    const now = Date.now();
-    const expires = failureExpires.get(origin) ?? 0;
-    failureCounters.set(origin, now > expires ? 1 : (failureCounters.get(origin) ?? 0) + 1);
-    failureExpires.set(origin, now + FAILURE_TTL);
+export function countRequestFailure(_origin: string): void {
 }
 
 const MAX_CORS_HOSTS = 16;
 const corsHosts = new Set<string>();
 const checkedOrigins = new Set<string>();
-const localAliases = [
-    '127-0-0-1.org.uk',
-    '42foo.com',
-    'domaincontrol.com',
-    'fbi.com',
-    'fuf.me',
-    'lacolhost.com',
-    'local.sisteminha.com',
-    'localfabriek.nl',
-    'localhost',
-    'localhst.co.uk',
-    'localmachine.info',
-    'localmachine.name',
-    'localtest.me',
-    'lvh.me',
-    'mouse-potato.com',
-    'nip.io',
-    'sslip.io',
-    'vcap.me',
-    'xip.io',
-    'yoogle.com',
-];
-const localSubDomains = [
-    '.corp',
-    '.direct',
-    '.home',
-    '.internal',
-    '.intranet',
-    '.lan',
-    '.local',
-    '.localdomain',
-    '.test',
-    '.zz',
-    ...localAliases.map((alias) => `.${alias}`),
-];
-
-function isIPHost(hostname: string): boolean {
-    if (hostname.startsWith('[')) {
-        return true;
-    }
-    const labels = hostname.split('.');
-    const last = labels[labels.length - 1];
-    return /^(0x[0-9a-f]+|\d+)$/i.test(last);
-}
 
 export function shouldIgnoreCors(url: URL) {
     if (__TEST__) {
@@ -163,7 +118,7 @@ export function shouldIgnoreCors(url: URL) {
     }
     const {host, port, protocol} = url;
     const hostname = url.hostname.endsWith('.') ? url.hostname.slice(0, -1) : url.hostname;
-    if (!corsHosts.has(host)) {
+    if (!corsHosts.has(host) && corsHosts.size < MAX_CORS_HOSTS) {
         corsHosts.add(host);
     }
     if (checkedOrigins.has(url.origin)) {
@@ -173,9 +128,7 @@ export function shouldIgnoreCors(url: URL) {
         corsHosts.size >= MAX_CORS_HOSTS ||
         protocol !== 'https:' ||
         port !== '' ||
-        localAliases.includes(hostname) ||
-        localSubDomains.some((sub) => hostname.endsWith(sub)) ||
-        isIPHost(hostname)
+        isLocalHostname(hostname)
     ) {
         return true;
     }

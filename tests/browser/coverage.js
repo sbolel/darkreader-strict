@@ -15,8 +15,7 @@ function splitCode(code, ranges) {
     const parts = [];
 
     if (ranges.length === 0) {
-        parts.push({text: code, covered: false});
-        return;
+        return [{text: code, covered: false}];
     }
 
     if (ranges[0].start > 0) {

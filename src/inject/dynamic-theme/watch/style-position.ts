@@ -7,6 +7,7 @@ import {shouldManageStyle, getManageableStyles} from '../style-manager';
 
 import {collectUndefinedElements, handleIsDefined, isCustomElement, recordUndefinedElement, unsubscribeFromDefineCustomElements, watchWhenCustomElementsDefined} from './custom-elements';
 
+declare const __CHROMIUM_MV3__: boolean;
 const observers: Array<{disconnect(): void}> = [];
 let observedRoots: WeakSet<Node>;
 let handledShadowHosts: WeakSet<Node>;
@@ -247,7 +248,9 @@ export function watchForStylePositions(
         });
         hosts.forEach((node) => handledShadowHosts.add(node));
     });
-    document.addEventListener('__darkreader__isDefined', handleIsDefined as EventListener);
+    if (!__CHROMIUM_MV3__) {
+        document.addEventListener('__darkreader__isDefined', handleIsDefined as EventListener);
+    }
     collectUndefinedElements(document);
 
     addDOMReadyListener(() => {

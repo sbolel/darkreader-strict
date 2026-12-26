@@ -12,10 +12,8 @@ export function EnableForProtectedPages(props: ViewProps): Malevic.Child {
         <CheckButton
             checked={props.data.settings.enableForProtectedPages}
             onChange={onEnableForProtectedPages}
-            label={'Enable on restricted pages'}
-            description={props.data.settings.enableForProtectedPages ?
-                'You should enable it in browser flags too' :
-                'Disabled for web store and other pages'}
+            label={'Enable on browser-restricted pages'}
+            description={'Browser permission may be required. Password vaults, sign-in pages, and private-network sites excluded by Dark Reader stay excluded.'}
         />
     );
 }

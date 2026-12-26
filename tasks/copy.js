@@ -2,8 +2,9 @@
 import {getDestDir} from './paths.js';
 import {PLATFORM} from './platform.js';
 import * as reload from './reload.js';
+import {getStrictSiteFixes, isSiteFixesFile} from './strict-site-fixes.js';
 import {createTask} from './task.js';
-import {pathExists, copyFile, getPaths} from './utils.js';
+import {pathExists, copyFile, getPaths, readFile, writeFile} from './utils.js';
 
 /** @typedef {import('chokidar').FSWatcher} FSWatcher */
 /** @typedef {import('./types.d.ts').CopyEntry} CopyEntry */
@@ -53,7 +54,11 @@ export function createCopyTask(srcDir, copyEntries) {
         const destDir = getDestDir({debug, platform});
         const src = `${srcDir}/${cwdPath}`;
         const dest = `${destDir}/${cwdPath}`;
-        await copyFile(src, dest);
+        if (platform === PLATFORM.CHROMIUM_MV3 && isSiteFixesFile(src)) {
+            await writeFile(dest, getStrictSiteFixes(await readFile(src)));
+        } else {
+            await copyFile(src, dest);
+        }
     };
 
     const copyAll = async ({platforms, debug}) => {

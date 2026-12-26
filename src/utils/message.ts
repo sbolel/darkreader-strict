@@ -41,6 +41,7 @@ export enum DebugMessageTypeBGtoCS {
 }
 
 export enum MessageTypeCStoBG {
+    REQUEST_INJECTION = 'cs-bg-request-injection',
     COLOR_SCHEME_CHANGE = 'cs-bg-color-scheme-change',
     DARK_THEME_DETECTED = 'cs-bg-dark-theme-detected',
     DARK_THEME_NOT_DETECTED = 'cs-bg-dark-theme-not-detected',

@@ -51,7 +51,7 @@ async function build({platforms, debug, watch, log: logging, test, version}) {
     try {
         await runTasks(debug ? standardTask : (version ? signedBuildTask : buildTask), {platforms, debug, watch, log: logging, test, version});
         if (watch) {
-            standardTask.forEach((task) => task.watch(platforms));
+            standardTask.forEach((task) => task.watch(platforms, {log: logging, test}));
             reload.reload({type: reload.FULL});
             log.ok('Watching...');
         } else {

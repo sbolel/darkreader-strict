@@ -34,24 +34,28 @@ describe('Link override', () => {
         ]);
     });
 
-    it('should override CORS style', async () => {
+    it('should override a CORS-readable stylesheet and preserve an opaque stylesheet', async () => {
         await loadTestPage({
             '/': multiline(
                 '<!DOCTYPE html>',
                 '<html>',
                 '<head>',
-                `    <link rel="stylesheet" href="${corsURL}/style.css"/>`,
+                `    <link rel="stylesheet" crossorigin="anonymous" href="${corsURL}/readable.css"/>`,
+                `    <link rel="stylesheet" href="${corsURL}/opaque.css"/>`,
                 '</head>',
                 '<body>',
                 '    <h1>CORS style <strong>override</strong>!</h1>',
+                '    <p class="opaque">Opaque style</p>',
                 '</body>',
                 '</html>',
             ),
             cors: {
-                '/style.css': multiline(
-                    'body { background: gray; }',
-                    'h1 strong { color: red; }',
-                ),
+                '/readable.css': (_, res) => {
+                    res.setHeader('Content-Type', 'text/css');
+                    res.setHeader('Access-Control-Allow-Origin', fixtureURL);
+                    res.end('body { background: gray; } h1 strong { color: red; }');
+                },
+                '/opaque.css': '.opaque { color: red; }',
             },
         });
 
@@ -61,6 +65,7 @@ describe('Link override', () => {
             ['body', 'color', 'rgb(232, 230, 227)'],
             ['h1', 'color', 'rgb(232, 230, 227)'],
             ['h1 strong', 'color', 'rgb(255, 26, 26)'],
+            ['.opaque', 'color', 'rgb(255, 0, 0)'],
         ]);
     });
 

@@ -10,7 +10,9 @@ import typescript from 'typescript';
 
 import {getDestDir, absolutePath} from './paths.js';
 import {PLATFORM} from './platform.js';
+import {PORT as LOG_PORT} from './log.js';
 import * as reload from './reload.js';
+import {getStrictSiteFixes, isSiteFixesFile} from './strict-site-fixes.js';
 const {PORT} = reload;
 import {createTask} from './task.js';
 
@@ -26,20 +28,21 @@ const jsEntries = [
         reloadType: reload.FULL,
     },
     {
+        src: 'src/inject/entry.ts',
+        dest: 'inject/entry.js',
+        reloadType: reload.FULL,
+        platforms: [PLATFORM.CHROMIUM_MV3, PLATFORM.CHROMIUM_MV3_PLUS],
+    },
+    {
         src: 'src/inject/index.ts',
         dest: 'inject/index.js',
         reloadType: reload.FULL,
     },
     {
-        src: 'src/inject/dynamic-theme/mv3-proxy.ts',
-        dest: 'inject/proxy.js',
-        reloadType: reload.FULL,
-        platforms: [PLATFORM.CHROMIUM_MV3, PLATFORM.CHROMIUM_MV3_PLUS],
-    },
-    {
         src: 'src/inject/fallback.ts',
         dest: 'inject/fallback.js',
         reloadType: reload.FULL,
+        platforms: [PLATFORM.CHROMIUM_MV2, PLATFORM.CHROMIUM_MV2_PLUS, PLATFORM.FIREFOX_MV2, PLATFORM.THUNDERBIRD],
     },
     {
         src: 'src/inject/color-scheme-watcher.ts',
@@ -77,16 +80,6 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
 
     let replace = {};
     switch (platform) {
-        case PLATFORM.FIREFOX_MV2:
-        case PLATFORM.THUNDERBIRD:
-            if (entry.src === 'src/ui/popup/index.tsx') {
-                break;
-            }
-            replace = {
-                'chrome.fontSettings.getFontList': `chrome['font' + 'Settings']['get' + 'Font' + 'List']`,
-                'chrome.fontSettings': `chrome['font' + 'Settings']`,
-            };
-            break;
         case PLATFORM.CHROMIUM_MV3:
         case PLATFORM.CHROMIUM_MV3_PLUS:
             replace = {
@@ -116,6 +109,15 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
             throw error;
         },
         plugins: [
+            {
+                name: 'bundled-site-config',
+                transform(source, id) {
+                    if (id.startsWith(absolutePath('src/config/')) && /\.(config|drconf)$/.test(id)) {
+                        const text = platform === PLATFORM.CHROMIUM_MV3 && isSiteFixesFile(id) ? getStrictSiteFixes(source) : source;
+                        return {code: `export default ${JSON.stringify(text)};`, map: null};
+                    }
+                },
+            },
             // Firefox WebDriver implementation does not currently support tab.eval() functions fully,
             // so we have to manually polyfill it via regular eval().
             // This plugin is necessary to avoid (benign) warnings in the console during builds, it just replaces
@@ -165,6 +167,7 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
                 __PORT__: watch ? String(PORT) : '-1',
                 __TEST__: test,
                 __WATCH__: watch,
+                __LOG_PORT__: String(LOG_PORT),
                 __LOG__: log ? `"${log}"` : false,
             }),
         ].filter(Boolean),
@@ -172,10 +175,15 @@ async function bundleJS(/** @type {JSEntry} */entry, platform, debug, watch, log
     });
     rollupCache[cacheId] = bundle.cache;
     entry.watchFiles = bundle.watchFiles;
+    // Check inside each IIFE, before any imported module can install a listener
+    // or touch the document after a delayed programmatic injection.
+    const guardDocument = (platform === PLATFORM.CHROMIUM_MV3 || platform === PLATFORM.CHROMIUM_MV3_PLUS) &&
+        ['inject/index.js', 'inject/color-scheme-watcher.js'].includes(dest);
     await bundle.write({
         file: `${outDir}/${dest}`,
         strict: true,
         format: 'iife',
+        intro: guardDocument ? 'if (!window.__darkreader__documentPolicy?.isAllowed()) { return; }' : undefined,
         sourcemap: debug ? 'inline' : false,
     });
 }
@@ -208,8 +216,8 @@ export function createBundleJSTask(jsEntries) {
         }
     };
 
-    /** @type {(changedFiles: string[], watcher: FSWatcher, platforms: any) => Promise<void>} */
-    const onChange = async (changedFiles, watcher, initialPlatforms) => {
+    /** @type {(changedFiles: string[], watcher: FSWatcher, platforms: any, options: Partial<Pick<TaskOptions, 'test' | 'log'>>) => Promise<void>} */
+    const onChange = async (changedFiles, watcher, initialPlatforms, {test, log}) => {
         /** @type {any} */
         let platforms = {};
         const connectedBrowsers = reload.getConnectedBrowsers();
@@ -231,7 +239,7 @@ export function createBundleJSTask(jsEntries) {
                 return entry.watchFiles?.includes(changed);
             });
         });
-        await bundleEachPlatform({platforms, debug: true, watch: true}, entries);
+        await bundleEachPlatform({platforms, debug: true, watch: true, test, log}, entries);
 
         const newWatchFiles = getRelevantWatchFiles();
         watcher.unwatch(

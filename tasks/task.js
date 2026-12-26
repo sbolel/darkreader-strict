@@ -2,6 +2,7 @@ import {log} from './utils.js';
 import watch from './watch.js';
 
 /** @typedef {import('./types').TaskOptions} TaskOptions */
+/** @typedef {Partial<Pick<TaskOptions, 'test' | 'log'>>} WatchOptions */
 
 class Task {
     /**
@@ -15,7 +16,7 @@ class Task {
 
     /**
      * @param {string[] | (() => string[])} files
-     * @param {(changedFiles: string[], watcher: import('chokidar').FSWatcher, platforms: object) => void | Promise<void>} onChange
+     * @param {(changedFiles: string[], watcher: import('chokidar').FSWatcher, platforms: object, options: WatchOptions) => void | Promise<void>} onChange
      */
     addWatcher(files, onChange) {
         this._watchFiles = files;
@@ -42,7 +43,8 @@ class Task {
         );
     }
 
-    watch(platforms) {
+    /** @param {WatchOptions} options */
+    watch(platforms, options = {}) {
         if (!this._watchFiles || !this._onChange) {
             return;
         }
@@ -53,7 +55,7 @@ class Task {
                 this._watchFiles,
             onChange: async (files) => {
                 await this._measureTime(
-                    () => this._onChange(files, watcher, platforms)
+                    () => this._onChange(files, watcher, platforms, options)
                 );
             },
         });

@@ -25,6 +25,10 @@ function getSignatureDir(version) {
     return join(fileURLToPath(import.meta.url), `../../integrity/firefox/`, version);
 }
 
+/**
+ * @param {string[]} args
+ * @returns {Promise<number | null>}
+ */
 async function executeChildProcess(args) {
     const child = fork(__filename, args);
     // Send SIGINTs as SIGKILLs, which are not ignored
@@ -186,12 +190,16 @@ async function run() {
 
     const childArgs = parseArguments(args);
 
-    await executeChildProcess(childArgs);
+    const exitCode = await executeChildProcess(childArgs);
+    process.exitCode = exitCode ?? 1;
 
     if (version) {
-        log.ok('PACKING SIGNATURES');
         await checkoutHead();
+        if (exitCode !== 0) {
+            return;
+        }
 
+        log.ok('PACKING SIGNATURES');
         await runTasks([signature, zip], {
             version,
             platforms: {

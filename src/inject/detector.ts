@@ -1,4 +1,5 @@
 import type {DetectorHint} from '../definitions';
+import type {RGBA} from '../utils/color';
 import {getSRGBLightness, parseColorWithCache} from '../utils/color';
 import {isSystemDarkModeEnabled} from '../utils/media-query';
 
@@ -10,14 +11,10 @@ function hasBuiltInDarkTheme() {
         return true;
     }
 
-    let bodyLightness: number | null = null;
-    const getBodyLightness = () => {
-        if (bodyLightness != null) {
-            return bodyLightness;
-        }
-        bodyLightness = getRootOrBodyLightness(rootStyle);
-        return bodyLightness;
-    };
+    const bodyLightness = getRootOrBodyLightness(rootStyle);
+    if (!(bodyLightness >= 0 && bodyLightness < 0.5)) {
+        return false;
+    }
 
     const CELL_SIZE = 256;
     const MAX_ROW_COUNT = 4;
@@ -46,25 +43,51 @@ function hasBuiltInDarkTheme() {
                 // Probably a browser bug. Treat as not having a dark theme.
                 return false;
             }
-            if (bgColor.a === 1) {
-                const bgLightness = getSRGBLightness(bgColor.r, bgColor.g, bgColor.b);
-                if (bgLightness > 0.6) {
-                    return false;
-                }
-            } else if (getBodyLightness() < 0 || getBodyLightness() >= 0.5) {
-                const textColor = parseColorWithCache(style.color);
-                if (!textColor) {
-                    return false;
-                }
-                const textLightness = getSRGBLightness(textColor.r, textColor.g, textColor.b);
-                if (textLightness < 0.4) {
-                    return false;
-                }
+            const lightness = getSampleLightness(element, bgColor, bodyLightness);
+            if (!(lightness >= 0 && lightness <= 0.6)) {
+                return false;
             }
         }
     }
 
-    return getBodyLightness() >= 0 && getBodyLightness() < 0.5;
+    return true;
+}
+
+function getSampleLightness(element: Element, color: RGBA, bodyLightness: number): number {
+    if (color.a === 1) {
+        return getSRGBLightness(color.r, color.g, color.b);
+    }
+    if (element === document.documentElement || element === document.body) {
+        return bodyLightness;
+    }
+
+    // A transparent child can still cover a painted panel. Composite its ancestors
+    // front to back, excluding the root and body already in the page color.
+    const MAX_LAYERS = 16;
+    let lightness = 0;
+    let remaining = 1;
+    for (let i = 0; i < MAX_LAYERS; i++) {
+        const alpha = color.a ?? 1;
+        lightness += remaining * alpha * getSRGBLightness(color.r, color.g, color.b);
+        remaining *= 1 - alpha;
+        if (remaining === 0) {
+            return lightness;
+        }
+        const parent = element.parentElement;
+        if (!parent || parent === document.body || parent === document.documentElement) {
+            return lightness + remaining * bodyLightness;
+        }
+        if (i === MAX_LAYERS - 1) {
+            break;
+        }
+        const background = parseColorWithCache(getComputedStyle(parent).backgroundColor);
+        if (!background) {
+            return -1;
+        }
+        element = parent;
+        color = background;
+    }
+    return -1;
 }
 
 function getRootOrBodyLightness(rootStyle: CSSStyleDeclaration): number {

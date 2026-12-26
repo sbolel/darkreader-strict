@@ -1,5 +1,6 @@
 import {isFirefox, isEdge} from '../../utils/platform';
 import {getDuration} from '../../utils/time';
+import {generateUID} from '../../utils/uid';
 import {isPDF} from '../../utils/url';
 
 export function canInjectScript(url: string | null | undefined): boolean {
@@ -40,218 +41,422 @@ export function canInjectScript(url: string | null | undefined): boolean {
     );
 }
 
-export async function readSyncStorage<T extends {[key: string]: any}>(defaults: T): Promise<T | null> {
-    return new Promise<T | null>((resolve) => {
-        chrome.storage.sync.get(null, (sync: any) => {
+type StorageRecord = Record<string, any>;
+
+interface LocalStorageRead {
+    present: Set<string>;
+    unreadable: Set<string>;
+}
+
+// Older WebExtension implementations do not expose all sync quota constants.
+const MAX_SYNC_ITEMS = 512;
+const MAX_SYNC_BYTES = 102400;
+const SYNC_ITEM_BYTES = 8192;
+const encoder = new TextEncoder();
+const generationID = /^[a-f0-9]{32}$/;
+
+function chunkCount(value: unknown): number {
+    if (value == null || typeof value !== 'object' || !('__meta_split_count' in value || '__meta_split_id' in value)) {
+        return 0;
+    }
+    if (Object.keys(value).some((key) => key !== '__meta_split_count' && key !== '__meta_split_id')) {
+        throw new Error('Invalid settings fragment metadata');
+    }
+    const count = '__meta_split_count' in value ? value.__meta_split_count : undefined;
+    const limit = Math.min(MAX_SYNC_ITEMS, chrome.storage.sync.MAX_ITEMS || MAX_SYNC_ITEMS);
+    if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 1 || count >= limit) {
+        throw new Error('Invalid settings fragment count');
+    }
+    return count;
+}
+
+function getItems(area: chrome.storage.StorageArea, keys: string[]): Promise<StorageRecord> {
+    return new Promise((resolve, reject) => {
+        area.get(keys, (records) => {
             if (chrome.runtime.lastError) {
-                console.error(chrome.runtime.lastError.message);
-                resolve(null);
-                return;
+                reject(new Error('Could not read settings storage'));
+            } else {
+                resolve(records);
             }
-
-            syncRecordPartCounts.clear();
-
-            for (const key in sync) {
-                // Just to be sure: https://github.com/darkreader/darkreader/issues/7270
-                // The value of sync[key] shouldn't be null.
-                if (!sync[key]) {
-                    continue;
-                }
-                const metaKeysCount = sync[key].__meta_split_count;
-                if (!metaKeysCount) {
-                    continue;
-                }
-                syncRecordPartCounts.set(key, metaKeysCount);
-
-                let string = '';
-                for (let i = 0; i < metaKeysCount; i++) {
-                    string += sync[getSplitKey(key, i)];
-                    delete sync[getSplitKey(key, i)];
-                }
-                try {
-                    sync[key] = JSON.parse(string);
-                } catch (error) {
-                    console.error(`sync[${key}]: Could not parse record from sync storage: ${string.slice(0, 1024)}`);
-                    resolve(null);
-                    return;
-                }
-            }
-
-            sync = {
-                ...defaults,
-                ...sync,
-            };
-
-            resolve(sync);
         });
     });
 }
 
-export async function readLocalStorage<T extends {[key: string]: any}>(defaults: T): Promise<T> {
-    return new Promise<T>((resolve) => {
-        chrome.storage.local.get(defaults, (local: any) => {
-            if (chrome.runtime.lastError) {
-                console.error(chrome.runtime.lastError.message);
-                resolve(defaults);
-                return;
-            }
-
-            // Recover failed records
-            const splitKeys = Object.keys(defaults).filter((key) => local[key] && local[key].__meta_split_count);
-            if (splitKeys.length === 0) {
-                resolve(local as T);
-                return;
-            }
-
-            const partKeys: string[] = [];
-            for (const key of splitKeys) {
-                for (let i = 0; i < local[key].__meta_split_count; i++) {
-                    partKeys.push(getSplitKey(key, i));
-                }
-            }
-
-            chrome.storage.local.get(partKeys, (parts: any) => {
-                if (chrome.runtime.lastError) {
-                    console.error(chrome.runtime.lastError.message);
-                    for (const key of splitKeys) {
-                        local[key] = defaults[key];
-                    }
-                    resolve(local as T);
-                    return;
-                }
-
-                const repaired: {[key: string]: any} = {};
-                for (const key of splitKeys) {
-                    let string = '';
-                    for (let i = 0; i < local[key].__meta_split_count; i++) {
-                        string += parts[getSplitKey(key, i)];
-                    }
-                    try {
-                        local[key] = JSON.parse(string);
-                    } catch (error) {
-                        console.error(`${key}: Could not recover split record from local storage`);
-                        local[key] = defaults[key];
-                    }
-                    repaired[key] = local[key];
-                }
-
-                chrome.storage.local.set(repaired, () => {
-                    if (chrome.runtime.lastError) {
-                        console.error(chrome.runtime.lastError.message);
-                    }
-                    chrome.storage.local.remove(partKeys, () => {
-                        if (chrome.runtime.lastError) {
-                            console.error(chrome.runtime.lastError.message);
-                        }
-                        resolve(local as T);
-                    });
-                });
-            });
-        });
-    });
+function fragmentNames(key: string, count: number): string[] {
+    return Array.from({length: count}, (_, i) => `${key}_${i.toString(36)}`);
 }
 
-function getSplitKey(key: string, index: number): string {
-    return `${key}_${index.toString(36)}`;
+function fragmentPrefix(key: string, metadata: StorageRecord): string {
+    const id = metadata.__meta_split_id;
+    if (id === undefined) {
+        return key;
+    }
+    if (typeof id !== 'string' || !generationID.test(id)) {
+        throw new Error('Invalid settings fragment generation');
+    }
+    return `${key}_${id}`;
 }
 
-// Record size as measured by the browser
-function getSyncRecordSize(key: string, value: any): number {
-    return key.length + new TextEncoder().encode(JSON.stringify(value)).length;
+function recordFragments(key: string, record: StorageRecord): string[] {
+    const count = chunkCount(record);
+    return count ? fragmentNames(fragmentPrefix(key, record), count) : [];
 }
 
-const syncRecordPartCounts = new Map<string, number>();
-
-function prepareSyncStorage<T extends {[key: string]: any}>(values: T): {[key: string]: any} {
-    const prepared: {[key: string]: any} = {...values};
-    // Firefox doesn't expose the constant but uses the same value
-    const quota = chrome.storage.sync.QUOTA_BYTES_PER_ITEM ?? 8192;
-    for (const key in values) {
-        const value = values[key];
-        // The maximum size of any one item that each extension is allowed to store in the sync storage area,
-        // as measured by the JSON stringification of the item's value plus the length of its key.
-        // Source: https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/storage/sync
-        if (getSyncRecordSize(key, value) > quota) {
-            const string = JSON.stringify(value);
-            let count = 0;
-            for (let start = 0; start < string.length; count++) {
-                const partKey = getSplitKey(key, count);
-                let end = Math.min(string.length, start + quota);
-                let excess: number;
-                while ((excess = getSyncRecordSize(partKey, string.substring(start, end)) - quota) > 0) {
-                    end -= Math.min(excess, Math.ceil((end - start) / 2));
-                }
-                prepared[partKey] = string.substring(start, end);
-                start = end;
+function getStoredFragments(keys: string[], records: StorageRecord, recover: boolean): Map<string, string[] | null> {
+    const fields = new Map<string, string[] | null>();
+    let count = 0;
+    for (const key of keys) {
+        try {
+            const fragments = recordFragments(key, records[key]);
+            count += fragments.length;
+            if (!recover && count >= MAX_SYNC_ITEMS) {
+                throw new Error('Too many settings fragments');
             }
-            prepared[key] = {
-                __meta_split_count: count,
-            };
+            fields.set(key, fragments);
+        } catch (error) {
+            if (!recover) {
+                throw error;
+            }
+            fields.set(key, null);
         }
     }
-    return prepared;
+    return fields;
 }
 
-export async function writeSyncStorage<T extends {[key: string]: any}>(values: T): Promise<void> {
-    const packaged = prepareSyncStorage(values);
-
-    await new Promise<void>((resolve, reject) => {
-        chrome.storage.sync.set(packaged, () => {
-            if (chrome.runtime.lastError) {
-                reject(chrome.runtime.lastError);
-                return;
-            }
-            resolve();
-        });
-    });
-
-    const stale: string[] = [];
-    for (const key of Object.keys(values)) {
-        const prevCount = syncRecordPartCounts.get(key) ?? 0;
-        const count = (packaged[key] && packaged[key].__meta_split_count) || 0;
-        for (let i = count; i < prevCount; i++) {
-            stale.push(getSplitKey(key, i));
+function decodeStoredField(records: StorageRecord, key: string, fragments: string[] | null): any {
+    if (fragments == null) {
+        throw new Error('Invalid settings fragment metadata');
+    }
+    if (fragments.length === 0) {
+        return records[key];
+    }
+    let encoded = '';
+    for (const name of fragments) {
+        const part = records[name];
+        if (typeof part !== 'string' || part.length > SYNC_ITEM_BYTES || encoded.length + part.length > MAX_SYNC_BYTES) {
+            throw new Error('Invalid settings fragment');
         }
-        if (count > 0) {
-            syncRecordPartCounts.set(key, count);
-        } else {
-            syncRecordPartCounts.delete(key);
+        encoded += part;
+    }
+    if (encoder.encode(encoded).length > MAX_SYNC_BYTES) {
+        throw new Error('Settings fragments exceed storage quota');
+    }
+    return JSON.parse(encoded);
+}
+
+async function readStoredValues<T extends StorageRecord>(area: chrome.storage.StorageArea, defaults: T, local?: LocalStorageRead): Promise<T> {
+    const keys = Object.keys(defaults);
+    let records = await getItems(area, keys);
+    let fields = getStoredFragments(keys, records, local != null);
+    let requested = new Set<string>();
+    // Read roots and their fragments in the same snapshot. If the generation
+    // changed during the first read, request its new fragments once more.
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const fragments = [...fields.values()].flatMap((names) => names ?? []);
+        if (fragments.every((name) => requested.has(name))) {
+            break;
+        }
+        requested = new Set(fragments);
+        records = await getItems(area, [...keys, ...fragments]);
+        fields = getStoredFragments(keys, records, local != null);
+    }
+    const values = {...defaults};
+    for (const key of keys as Array<keyof T & string>) {
+        if (!Object.prototype.hasOwnProperty.call(records, key)) {
+            continue;
+        }
+        try {
+            values[key] = decodeStoredField(records, key, fields.get(key)!);
+            local?.present.add(key);
+        } catch (error) {
+            if (!local) {
+                throw error;
+            }
+            local.unreadable.add(key);
         }
     }
-    if (stale.length > 0) {
-        await new Promise<void>((resolve) => {
-            chrome.storage.sync.remove(stale, () => {
-                if (chrome.runtime.lastError) {
-                    console.error(chrome.runtime.lastError.message);
-                }
+    return values;
+}
+
+export async function readSyncStorage<T extends StorageRecord>(defaults: T): Promise<T | null> {
+    try {
+        return await readStoredValues(chrome.storage.sync, defaults);
+    } catch {
+        console.error('Could not read synchronized settings');
+        return null;
+    }
+}
+
+export async function readLocalSettings<T extends StorageRecord>(defaults: T): Promise<LocalStorageRead & {values: T}> {
+    // Local fallback could retain sync-encoded settings from different saves.
+    const local = {present: new Set<string>(), unreadable: new Set<string>()};
+    const values = await readStoredValues(chrome.storage.local, defaults, local);
+    return {values, ...local};
+}
+
+export async function readLocalStorage<T extends StorageRecord>(defaults: T): Promise<T> {
+    try {
+        return (await readLocalSettings(defaults)).values;
+    } catch {
+        console.error('Could not read local settings');
+        return {...defaults};
+    }
+}
+
+function encodeSyncValue(encoded: StorageRecord, key: string, serialized: string, published: Map<string, number>): void {
+    const perItem = chrome.storage.sync.QUOTA_BYTES_PER_ITEM || SYNC_ITEM_BYTES;
+    const maxItems = Math.min(MAX_SYNC_ITEMS, chrome.storage.sync.MAX_ITEMS || MAX_SYNC_ITEMS);
+    const maxBytes = Math.min(MAX_SYNC_BYTES, chrome.storage.sync.QUOTA_BYTES || MAX_SYNC_BYTES);
+    if (serialized.length > maxBytes) {
+        throw new Error('Setting exceeds sync storage quota');
+    }
+    const length = encoder.encode(serialized).length;
+    if (length > maxBytes) {
+        throw new Error('Setting exceeds sync storage quota');
+    }
+    if (length + encoder.encode(key).length <= perItem) {
+        encoded[key] = JSON.parse(serialized);
+        return;
+    }
+
+    const generation = generateUID();
+    if (!generationID.test(generation)) {
+        throw new Error('Could not allocate a settings fragment generation');
+    }
+    const prefix = `${key}_${generation}`;
+    // Each stored string needs quotes, an underscore, and a base-36 index.
+    const capacity = perItem - prefix.length - 3 - (maxItems - 1).toString(36).length;
+    let index = 0;
+    let part = '';
+    let bytes = 0;
+    for (const character of serialized) {
+        // Compact JSON only gains escapes for quotes and backslashes when a
+        // serialized fragment is itself stored as a string.
+        const size = character.charCodeAt(0) < 128 ? 1 : encoder.encode(character).length;
+        const cost = character === '"' || character === '\\' ? size + 1 : size;
+        if (cost > capacity) {
+            throw new Error('Setting cannot fit in sync storage');
+        }
+        if (bytes + cost > capacity) {
+            encoded[`${prefix}_${(index++).toString(36)}`] = part;
+            if (index >= maxItems - 1) {
+                throw new Error('Setting requires too many sync storage fragments');
+            }
+            part = '';
+            bytes = 0;
+        }
+        part += character;
+        bytes += cost;
+    }
+    encoded[`${prefix}_${(index++).toString(36)}`] = part;
+    encoded[key] = {__meta_split_count: index, __meta_split_id: generation};
+    published.set(prefix, index);
+}
+
+function setItems(area: chrome.storage.StorageArea, values: StorageRecord): Promise<void> {
+    return new Promise((resolve, reject) => {
+        area.set(values, () => {
+            if (chrome.runtime.lastError) {
+                reject(new Error('Could not write settings storage'));
+            } else {
                 resolve();
-            });
+            }
         });
+    });
+}
+
+function removeItems(area: chrome.storage.StorageArea, keys: string[]): Promise<void> {
+    if (keys.length === 0) {
+        return Promise.resolve();
     }
-}
-
-export async function writeLocalStorage<T extends {[key: string]: any}>(values: T): Promise<void> {
-    return new Promise<void>((resolve) => {
-        chrome.storage.local.set(values, () => {
-            resolve();
+    return new Promise((resolve, reject) => {
+        area.remove(keys, () => {
+            if (chrome.runtime.lastError) {
+                reject(new Error('Could not remove stored settings fragments'));
+            } else {
+                resolve();
+            }
         });
     });
 }
 
-export async function removeSyncStorage(keys: string[]): Promise<void> {
-    return new Promise<void>((resolve) => {
-        chrome.storage.sync.remove(keys, () => {
-            resolve();
+// A profile may retire generations it published or explicitly replaced. Unknown
+// pieces might still be waiting for their root, even across a worker restart.
+// Keep only bounded (field_generation, count) pairs, never values or site text.
+const SYNC_GENERATIONS = '__strict_sync_generations_v1';
+
+async function readSyncGenerations(): Promise<Map<string, number>> {
+    const stored = (await getItems(chrome.storage.local, [SYNC_GENERATIONS]))[SYNC_GENERATIONS];
+    const generations = new Map<string, number>();
+    if (Array.isArray(stored) && stored.length <= MAX_SYNC_ITEMS) {
+        for (const entry of stored) {
+            if (!Array.isArray(entry) || entry.length !== 2) {
+                continue;
+            }
+            const [prefix, count] = entry;
+            if (typeof prefix === 'string' && /^[a-zA-Z][a-zA-Z0-9]{0,63}_[a-f0-9]{32}$/.test(prefix) &&
+                Number.isSafeInteger(count) && count > 0 && count < MAX_SYNC_ITEMS) {
+                generations.set(prefix, count);
+            }
+        }
+    }
+    return generations;
+}
+
+function isOwnedFragment(name: string, roots: string[], generations?: ReadonlyMap<string, number>): boolean {
+    const separator = name.lastIndexOf('_');
+    const suffix = name.substring(separator + 1);
+    const index = parseInt(suffix, 36);
+    if (separator < 1 || !(index >= 0 && index < MAX_SYNC_ITEMS) || index.toString(36) !== suffix) {
+        return false;
+    }
+    const prefix = name.substring(0, separator);
+    if (roots.includes(prefix)) {
+        return true;
+    }
+    const generation = prefix.lastIndexOf('_');
+    return generation > 0 && index < (generations?.get(prefix) ?? 0) && roots.includes(prefix.substring(0, generation));
+}
+
+function storageKeys(area: chrome.storage.StorageArea): Promise<string[]> {
+    return new Promise((resolve, reject) => area.getKeys((keys) => {
+        if (chrome.runtime.lastError) {
+            reject(new Error('Could not list stored settings fragments'));
+        } else {
+            resolve(keys);
+        }
+    }));
+}
+
+async function legacyFragments(area: chrome.storage.StorageArea, roots: string[]): Promise<string[]> {
+    if (typeof area.getKeys === 'function') {
+        return (await storageKeys(area)).filter((name) => isOwnedFragment(name, roots));
+    }
+    const possible = roots.flatMap((key) => fragmentNames(key, MAX_SYNC_ITEMS));
+    return Object.keys(await getItems(area, possible));
+}
+
+async function cleanupSyncFragments(roots: string[], generations: ReadonlyMap<string, number>): Promise<void> {
+    const area = chrome.storage.sync;
+    // Chrome before 130 cannot list key names. During garbage collection only,
+    // take names from the quota-bounded sync area and immediately discard values.
+    const names = typeof area.getKeys === 'function' ? await storageKeys(area) : await new Promise<string[]>((resolve, reject) => {
+        area.get(null, (all) => {
+            if (chrome.runtime.lastError) {
+                reject(new Error('Could not list synchronized settings fragments'));
+            } else {
+                resolve(Object.keys(all));
+            }
         });
+    });
+    const candidates = names.filter((name) => isOwnedFragment(name, roots, generations));
+    if (candidates.length === 0) {
+        return;
+    }
+    // Check live roots after inventory too. A late, previously unseen generation
+    // is already excluded, even if its root lands between this read and remove.
+    const current = await getItems(area, roots);
+    const live = new Set(roots.flatMap((key) => recordFragments(key, current[key])));
+    await removeItems(area, candidates.filter((name) => !live.has(name)));
+}
+
+let syncWrites = Promise.resolve();
+function queueSyncWrite(operation: () => Promise<void>): Promise<void> {
+    const result = syncWrites.then(operation);
+    syncWrites = result.catch(() => { /* The caller receives the rejection. */ });
+    return result;
+}
+
+async function replaceSyncValues(serialized: Record<string, string>): Promise<void> {
+    const area = chrome.storage.sync;
+    const keys = Object.keys(serialized);
+    const previous = await getItems(area, keys);
+    const known = new Map<string, string[]>();
+    for (const key of keys) {
+        // An unreadable prior record can still be replaced by a valid setting.
+        try {
+            if (previous[key]?.__meta_split_id) {
+                known.set(key, recordFragments(key, previous[key]));
+            }
+        } catch {
+            // A fresh generation will replace the malformed root.
+        }
+    }
+    const names = Array.from(known.values()).flat();
+    const pieces = names.length && names.length < MAX_SYNC_ITEMS ? await getItems(area, names) : {};
+    const generations = await readSyncGenerations();
+    const encoded: StorageRecord = {};
+    const published = new Map<string, number>();
+    const replaced = new Map<string, number>();
+    for (const key of keys) {
+        const parts = known.get(key);
+        const unchanged = parts?.length && parts.every((name) => typeof pieces[name] === 'string') &&
+            parts.map((name) => pieces[name]).join('') === serialized[key];
+        if (!unchanged) {
+            if (parts?.length) {
+                replaced.set(fragmentPrefix(key, previous[key]), parts.length);
+            }
+            encodeSyncValue(encoded, key, serialized[key], published);
+        }
+    }
+    // Publish changed roots and their immutable fragments together. A failed
+    // storage.set leaves the previous representation intact.
+    if (Object.keys(encoded).length) {
+        await setItems(area, encoded);
+    }
+    if (replaced.size || published.size) {
+        // Only a successful publication grants cleanup authority. Remember it
+        // before removal so interrupted cleanup can be retried by a cold worker.
+        for (const [prefix, count] of [...replaced, ...published]) {
+            generations.delete(prefix);
+            generations.set(prefix, count);
+        }
+        while (generations.size > MAX_SYNC_ITEMS) {
+            generations.delete(generations.keys().next().value!);
+        }
+        await setItems(chrome.storage.local, {[SYNC_GENERATIONS]: [...generations]});
+        // A competing root can become visible before our own write settles on
+        // other devices. Never collect the pieces we just published in this pass.
+        for (const prefix of published.keys()) {
+            generations.delete(prefix);
+        }
+    }
+    await cleanupSyncFragments(keys, generations);
+}
+
+export async function writeSyncStorage<T extends StorageRecord>(values: T): Promise<void> {
+    const serialized = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, JSON.stringify(value)]));
+    return queueSyncWrite(() => replaceSyncValues(serialized));
+}
+
+export function writeLocalStorage<T extends StorageRecord>(values: T): Promise<void> {
+    return setItems(chrome.storage.local, values);
+}
+
+export async function writeLocalSettings<T extends StorageRecord>(values: T): Promise<void> {
+    const area = chrome.storage.local;
+    await setItems(area, values);
+    const obsolete = await legacyFragments(area, Object.keys(values));
+    await removeItems(area, obsolete);
+}
+
+export function removeSyncStorage(keys: string[]): Promise<void> {
+    // This migration only removes the pre-v2 site list keys and their legacy fragments.
+    return queueSyncWrite(async () => {
+        const fragments = await legacyFragments(chrome.storage.sync, keys);
+        await removeItems(chrome.storage.sync, [...keys, ...fragments]);
     });
 }
 
-export async function removeLocalStorage(keys: string[]): Promise<void> {
-    return new Promise<void>((resolve) => {
-        chrome.storage.local.remove(keys, () => {
-            resolve();
-        });
-    });
+export function removeLocalStorage(keys: string[]): Promise<void> {
+    return removeItems(chrome.storage.local, keys);
+}
+
+export async function removeLegacyLocalSettings(keys: string[]): Promise<void> {
+    const area = chrome.storage.local;
+    const fragments = await legacyFragments(area, keys);
+    const roots = await getItems(area, keys);
+    await removeItems(area, [...Object.keys(roots), ...fragments]);
 }
 
 export async function getCommands(): Promise<chrome.commands.Command[]> {

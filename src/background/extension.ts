@@ -11,6 +11,7 @@ import {isSystemDarkModeEnabled, runColorSchemeChangeDetector} from '../utils/me
 import {MessageTypeBGtoCS} from '../utils/message';
 import {isFirefox} from '../utils/platform';
 import {PromiseBarrier} from '../utils/promise-barrier';
+import {isRestrictedForTheming, isRestrictedSensitiveUrl} from '../utils/sensitive-url';
 import {StateManager} from '../utils/state-manager';
 import {getActiveTab} from '../utils/tabs';
 import {isInTimeIntervalLocal, nextTimeInterval, isNightAtLocation, nextTimeChangeAtLocation, getDuration} from '../utils/time';
@@ -21,11 +22,12 @@ import DevTools from './devtools';
 import IconManager from './icon-manager';
 import type {ExtensionAdapter} from './messenger';
 import Messenger from './messenger';
+import {isProtectedTabURL} from './security/url-policy';
 import Newsmaker from './newsmaker';
 import TabManager from './tab-manager';
 import UIHighlights from './ui-highlights';
 import UserStorage from './user-storage';
-import {getCommands, canInjectScript, writeLocalStorage, removeLocalStorage} from './utils/extension-api';
+import {getCommands, writeLocalStorage, removeLocalStorage} from './utils/extension-api';
 import {logInfo, logWarn} from './utils/log';
 import {setWindowTheme, resetWindowTheme} from './window-theme';
 
@@ -61,7 +63,6 @@ export class Extension {
     private static stateManager: StateManager<ExtensionState> | null = null;
 
     private static readonly AUTOMATION_ALARM_NAME = 'auto-time-alarm';
-    private static readonly WAKEUP_ALARM_NAME = 'wakeup-alarm';
     private static readonly LOCAL_STORAGE_KEY = 'Extension-state';
 
     // Store system color theme
@@ -70,8 +71,6 @@ export class Extension {
 
     // Record whether Extension.init() already ran since the last GB start
     private static initialized = false;
-
-    static isFirstLoad = false;
 
     // This sync initializer needs to run on every BG restart before anything else can happen
     private static init() {
@@ -95,7 +94,7 @@ export class Extension {
             registeredContextMenus: null,
         }, logWarn);
 
-        chrome.alarms.onAlarm.addListener(Extension.alarmListener);
+        chrome.alarms?.onAlarm.addListener(Extension.alarmListener);
 
         if (chrome.commands) {
             // Firefox Android does not support chrome.commands
@@ -137,12 +136,7 @@ export class Extension {
     }
 
     private static alarmListener = async (alarm: chrome.alarms.Alarm): Promise<void> => {
-        if (
-            alarm.name === Extension.AUTOMATION_ALARM_NAME || (
-                alarm.name === Extension.WAKEUP_ALARM_NAME &&
-                (Date.now() - alarm.scheduledTime > getDuration({seconds: 30}))
-            )
-        ) {
+        if (alarm.name === Extension.AUTOMATION_ALARM_NAME) {
             await Extension.waitUntilReady();
             await Extension.loadData();
             Extension.handleAutomationCheck();
@@ -208,12 +202,14 @@ export class Extension {
         }
         Extension.autoState = state;
 
-        if (nextCheck) {
+        if (enabled && nextCheck) {
             if (nextCheck < Date.now()) {
                 logWarn(`Alarm is set in the past: ${nextCheck}. The time is: ${new Date()}. ISO: ${(new Date()).toISOString()}`);
             } else {
-                chrome.alarms.create(Extension.AUTOMATION_ALARM_NAME, {when: nextCheck});
+                chrome.alarms?.create(Extension.AUTOMATION_ALARM_NAME, {when: nextCheck});
             }
+        } else {
+            chrome.alarms?.clear(Extension.AUTOMATION_ALARM_NAME);
         }
     }
 
@@ -221,7 +217,6 @@ export class Extension {
 
     private static runWakeDetector() {
         if (__CHROMIUM_MV3__) {
-            chrome.alarms.create(Extension.WAKEUP_ALARM_NAME, {periodInMinutes: 1});
             return;
         }
 
@@ -242,13 +237,19 @@ export class Extension {
     }
 
     static async start(): Promise<void> {
+        // Register the listeners synchronously, but finish the Chrome storage boundary before loading settings or releasing waiting clients.
+        const storageAccess = __CHROMIUM_MV3__ ? Promise.all([
+            chrome.storage.local.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}),
+            chrome.storage.sync.setAccessLevel({accessLevel: 'TRUSTED_CONTEXTS'}),
+        ]) : null;
         Extension.init();
+        await storageAccess;
         await TabManager.cleanState();
         await DevTools.init(Extension.onSettingsChanged);
         await Promise.all([
             ConfigManager.load({local: true}),
             Extension.MV3syncSystemColorStateManager(null),
-            UserStorage.loadSettings(),
+            UserStorage.loadSettingsWithRetry(),
         ]);
 
         if (UserStorage.settings.enableContextMenus && !Extension.registeredContextMenus) {
@@ -260,9 +261,6 @@ export class Extension {
                 }
             });
         }
-        if (UserStorage.settings.syncSitesFixes) {
-            await ConfigManager.load({local: false});
-        }
         Extension.updateAutoState();
         Extension.runWakeDetector();
         Extension.onAppToggle();
@@ -270,11 +268,10 @@ export class Extension {
 
         if (__THUNDERBIRD__) {
             TabManager.registerMailDisplayScript();
-        } else if (!__CHROMIUM_MV3__ || Extension.isFirstLoad) {
+        } else if (!__CHROMIUM_MV3__) {
             TabManager.updateContentScript({runOnProtectedPages: UserStorage.settings.enableForProtectedPages});
         }
 
-        UserStorage.settings.fetchNews && Newsmaker.subscribe();
         Extension.startBarrier!.resolve();
     }
 
@@ -327,12 +324,7 @@ export class Extension {
                         return nodeName === 'EMBED' && type === 'application/pdf';
                     }
 
-                    if (__CHROMIUM_MV3__) {
-                        return (await chrome.scripting.executeScript({
-                            target: {tabId, frameIds: [frameId]},
-                            func: detectPDF,
-                        }))[0].result || false;
-                    } else if (__CHROMIUM_MV2__) {
+                    if (__CHROMIUM_MV2__) {
                         return new Promise<boolean>((resolve) => chrome.tabs.executeScript(tabId, {
                             frameId,
                             code: `(${detectPDF.toString()})()`,
@@ -342,7 +334,7 @@ export class Extension {
                 }
 
                 const pdf = async () => isPDF(frameURL || await TabManager.getActiveTabURL());
-                if (((__CHROMIUM_MV2__ || __CHROMIUM_MV3__) && await scriptPDF(tabId!, frameId!)) || await pdf()) {
+                if ((__CHROMIUM_MV2__ && await scriptPDF(tabId!, frameId!)) || await pdf()) {
                     Extension.changeSettings({enableForPDF: !UserStorage.settings.enableForPDF});
                 } else {
                     Extension.toggleActiveTab();
@@ -551,15 +543,12 @@ export class Extension {
             const promise = UserStorage.saveSyncSetting(UserStorage.settings.syncSettings);
             promises.push(promise);
         }
-        if (Extension.isExtensionSwitchedOn() && $settings.changeBrowserTheme != null && prev.changeBrowserTheme !== $settings.changeBrowserTheme) {
-            if ($settings.changeBrowserTheme) {
+        if (Extension.isExtensionSwitchedOn() && prev.changeBrowserTheme !== UserStorage.settings.changeBrowserTheme) {
+            if (UserStorage.settings.changeBrowserTheme) {
                 setWindowTheme(UserStorage.settings.theme);
             } else {
                 resetWindowTheme();
             }
-        }
-        if (prev.fetchNews !== UserStorage.settings.fetchNews) {
-            UserStorage.settings.fetchNews ? Newsmaker.subscribe() : Newsmaker.unSubscribe();
         }
 
         if (prev.enableContextMenus !== UserStorage.settings.enableContextMenus) {
@@ -592,7 +581,7 @@ export class Extension {
     private static async toggleActiveTab() {
         const settings = UserStorage.settings;
         const tab = await Extension.getActiveTabInfo();
-        if (!tab) {
+        if (!tab || isRestrictedForTheming(tab.url)) {
             return;
         }
         const {url} = tab;
@@ -697,7 +686,7 @@ export class Extension {
 
     private static getTabInfo(tabURL: string): Pick<TabInfo, 'isInDarkList' | 'isProtected'> {
         const isInDarkList = ConfigManager.isURLInDarkList(tabURL);
-        const isProtected = !canInjectScript(tabURL);
+        const isProtected = isProtectedTabURL(tabURL);
         return {
             isInDarkList,
             isProtected,
@@ -707,7 +696,7 @@ export class Extension {
     private static getTabMessage = (tabURL: string, url: string, isTopFrame: boolean, topFrameHasDarkTheme?: boolean): TabData => {
         const settings = UserStorage.settings;
         const tabInfo = Extension.getTabInfo(tabURL);
-        if (Extension.isExtensionSwitchedOn() && isURLEnabled(tabURL, settings, tabInfo) && !topFrameHasDarkTheme) {
+        if (Extension.isExtensionSwitchedOn() && (!__CHROMIUM_MV3__ || !isRestrictedSensitiveUrl(url)) && isURLEnabled(tabURL, settings, tabInfo) && !topFrameHasDarkTheme) {
             const custom = settings.customThemes.find(({url: urlList}) => isURLInList(tabURL, urlList));
             const preset = custom ? null : settings.presets.find(({urls}) => isURLInList(tabURL, urls));
             let theme = custom ? custom.theme : preset ? preset.theme : settings.theme;

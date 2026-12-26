@@ -2,7 +2,7 @@ import type {Theme} from '../../definitions';
 import {forEach} from '../../utils/array';
 import {removeCSSComments} from '../../utils/css-text/css-text';
 import {loadAsText} from '../../utils/network';
-import {isShadowDomSupported, isSafari, isFirefox} from '../../utils/platform';
+import {isShadowDomSupported, isSafari, isFirefox, isExtension, canUseDiskCache} from '../../utils/platform';
 import {getMatchesWithOffsets} from '../../utils/text';
 import {getAbsoluteURL, isRelativeHrefOnAbsolutePath} from '../../utils/url';
 import {readCSSFetchCache, writeCSSFetchCache} from '../cache';
@@ -151,10 +151,35 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     let isOverrideEmpty = true;
     const isAsyncCancelled = () => cancelAsyncOperations;
 
-    const sheetModifier = createStyleSheetModifier();
+    let sheetModifier = createStyleSheetModifier();
+    const link = isExtension && element instanceof HTMLLinkElement ? element : null;
+    let linkURL = link?.href;
+    let linkSourceVersion = 0;
+    let lastLinkSheet: CSSStyleSheet | null = null;
+    let staleLinkSheet: CSSStyleSheet | null = null;
+
+    function invalidateChangedSource() {
+        if (!link || link.href === linkURL) {
+            return;
+        }
+        linkURL = link.href;
+        linkSourceVersion++;
+        staleLinkSheet = lastLinkSheet;
+        sheetModifier.dispose();
+        sheetModifier = createStyleSheetModifier();
+        syncStylePositionWatcher?.stop();
+        syncStylePositionWatcher = null;
+        removeNode(syncStyle);
+        syncStyle = null;
+        isOverrideEmpty = true;
+        if (__PLUS__) {
+            removeExtendedOverrideSheet(element);
+        }
+    }
 
     const observer = new MutationObserver((mutations) => {
-        if (mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
+        invalidateChangedSource();
+        if (!isExtension && mutations.some((m) => m.type === 'characterData') && containsCSSImport()) {
             // Sometimes when <style> element text is too long, it
             // may still be loading and contain @import later.
             const cssText = (element.textContent ?? '').trim();
@@ -203,6 +228,19 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
     }
 
     function getRulesSync(): CSSRuleList | null {
+        if (isExtension) {
+            invalidateChangedSource();
+            if (link) {
+                // A browser may still expose the retired sheet while its replacement loads.
+                const sheet = link.sheet;
+                if (!sheet || sheet === staleLinkSheet) {
+                    return null;
+                }
+                lastLinkSheet = sheet;
+            }
+            // The browser checks origin access for each sheet, including its imports.
+            return safeGetSheetRules();
+        }
         if (corsCopies.has(element)) {
             logInfo('[getRulesSync] Using cors-copy.');
             return corsCopies.get(element)!.cssRules;
@@ -296,10 +334,8 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
                 }
             }
 
-            if (cssRules) {
-                if (!hasImports(cssRules, false)) {
-                    return cssRules;
-                }
+            if (cssRules && !hasImports(cssRules, false)) {
+                return cssRules;
             }
 
             try {
@@ -351,6 +387,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function details(options: detailsArgument) {
         const rules = getRulesSync();
+        if (isExtension) {
+            // A later load event retries sheets that are still loading.
+            return rules ? {rules} : null;
+        }
         if (!rules) {
             // secondRound is only true after it's
             // has gone trough `details()` & `getRulesAsync` already
@@ -391,6 +431,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         }
 
         cancelAsyncOperations = false;
+        const sourceVersion = linkSourceVersion;
+        const sourceURL = linkURL;
+        const modifier = sheetModifier;
+        const isRenderCancelled = () => isAsyncCancelled() || sourceVersion !== linkSourceVersion || sourceURL !== link?.href;
 
         function removeCSSRulesFromSheet(sheet: CSSStyleSheet) {
             if (!sheet) {
@@ -439,18 +483,21 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
         }
 
         function buildOverrides() {
+            if (isRenderCancelled()) {
+                return;
+            }
             const force = forceRenderStyle;
             forceRenderStyle = false;
-            sheetModifier.modifySheet({
+            modifier.modifySheet({
                 prepareSheet: prepareOverridesSheet,
                 sourceCSSRules: rules!,
                 theme,
                 ignoreImageAnalysis,
                 force,
-                isAsyncCancelled,
+                isAsyncCancelled: isRenderCancelled,
             });
-            isOverrideEmpty = __PLUS__ ? false : (!syncStyle!.sheet || syncStyle!.sheet!.cssRules.length === 0);
-            if (sheetModifier.shouldRebuildStyle()) {
+            isOverrideEmpty = !__PLUS__ && !syncStyle?.sheet?.cssRules.length;
+            if (modifier.shouldRebuildStyle()) {
                 // "update" function schedules rebuilding the style
                 // ideally to wait for link loading, because some sites put links any time,
                 // but it can be complicated, so waiting for document completion can do the trick
@@ -492,8 +539,18 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     const sheetChangeWatcher = createSheetWatcher(element, safeGetSheetRules, update, isAsyncCancelled);
 
+    function onSheetLoad(event: Event) {
+        // Imported rules can become readable after the parent sheet's rule count has settled.
+        if (event.isTrusted) {
+            update();
+        }
+    }
+
     function pause() {
         observer.disconnect();
+        if (isExtension) {
+            element.removeEventListener('load', onSheetLoad);
+        }
         cancelAsyncOperations = true;
         syncStylePositionWatcher && syncStylePositionWatcher.stop();
         sheetChangeWatcher.stop();
@@ -501,6 +558,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function destroy() {
         pause();
+        sheetModifier.dispose();
         corsCopies.delete(element);
         removeNode(syncStyle);
         loadingEnd();
@@ -516,6 +574,9 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
 
     function watch() {
         observer.observe(element, observerOptions);
+        if (isExtension) {
+            element.addEventListener('load', onSheetLoad);
+        }
         if (element instanceof HTMLStyleElement) {
             sheetChangeWatcher.start();
         }
@@ -604,7 +665,7 @@ async function loadText(url: string) {
     const parsedURL = new URL(url);
     let text: string;
     if (parsedURL.origin === location.origin) {
-        const forceCache = !chrome?.extension?.inIncognitoContext;
+        const forceCache = canUseDiskCache();
         text = await loadAsText(url, 'text/css', location.origin, forceCache);
     } else {
         text = await bgFetch({url, responseType: 'text', mimeType: 'text/css', origin: location.origin});
