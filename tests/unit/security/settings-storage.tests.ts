@@ -783,3 +783,61 @@ test('a corrupt multipart sync value logs only a constant diagnostic without a k
         expect(log).not.toHaveBeenCalled();
     }
 });
+
+test('a failed sync plus an overlapping edit stays local across restart until explicit opt-in', async () => {
+    local.records.worker_fixture = 'private';
+    await UserStorage.loadSettings();
+    const published = jest.spyOn(sync, 'set');
+    let finish: () => void;
+    sync.pauseSet = (commit) => finish = commit;
+    sync.failSet = true;
+    UserStorage.set({syncSettings: true, enabledFor: sites});
+    const first = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    const edited = ['overlap.example.test'];
+    UserStorage.set({enabledFor: edited});
+    const second = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    finish!();
+    await Promise.all([first, second]);
+    expect(published).toHaveBeenCalledTimes(1);
+    expect(UserStorage.settings.syncSettings).toBe(false);
+    expect(local.records).toMatchObject({enabledFor: edited, syncSettings: false, worker_fixture: 'private'});
+
+    sync.reads.length = 0;
+    await jest.isolateModulesAsync(async () => {
+        const {default: restarted} = await import('../../../src/background/user-storage');
+        await restarted.loadSettings();
+        expect(restarted.settings).toMatchObject({syncSettings: false, enabledFor: edited});
+        restarted.set({enabled: false});
+        const pending = restarted.saveSettings();
+        await jest.advanceTimersByTimeAsync(1000);
+        await pending;
+        expect(sync.reads).toEqual([]);
+        expect(published).toHaveBeenCalledTimes(1);
+
+        restarted.set({syncSettings: true});
+        await restarted.saveSyncSetting(true);
+        expect(await readSyncStorage({enabled: true, enabledFor: []})).toEqual({enabled: false, enabledFor: edited});
+        expect(sync.records).not.toHaveProperty('worker_fixture');
+    });
+});
+
+test('an earlier failed save does not override a newer explicit off and on sequence', async () => {
+    await UserStorage.loadSettings();
+    let finish: () => void;
+    sync.pauseSet = (commit) => finish = commit;
+    sync.failSet = true;
+    UserStorage.set({syncSettings: true});
+    const first = UserStorage.saveSettings();
+    await jest.advanceTimersByTimeAsync(1000);
+    UserStorage.set({syncSettings: false});
+    const disable = UserStorage.saveSyncSetting(false);
+    UserStorage.set({syncSettings: true, enabledFor: sites});
+    const enable = UserStorage.saveSyncSetting(true);
+    finish!();
+    await Promise.all([first, disable, enable]);
+    expect(UserStorage.settings.syncSettings).toBe(true);
+    expect(local.records.syncSettings).toBe(true);
+    expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+});

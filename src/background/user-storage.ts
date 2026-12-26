@@ -21,6 +21,7 @@ export default class UserStorage {
     private static loading: Promise<void> | null = null;
     private static scheduledSave: Promise<void> | null = null;
     private static saves = Promise.resolve();
+    private static syncPreferenceRevision = 0;
     private static unreadableLocalSettings = new Set<string>();
     static settings: Readonly<UserSettings>;
 
@@ -240,8 +241,8 @@ export default class UserStorage {
     }
 
     private static async persistSettings(syncPreferenceChanged: boolean): Promise<void> {
-        const live = UserStorage.settings;
-        const {settings} = validateSettings(live);
+        const syncPreferenceRevision = UserStorage.syncPreferenceRevision;
+        const {settings} = validateSettings(UserStorage.settings);
         for (const key of Object.keys(settings) as Array<keyof UserSettings>) {
             if (UserStorage.unreadableLocalSettings.has(key)) {
                 delete settings[key];
@@ -252,7 +253,9 @@ export default class UserStorage {
                 await writeSyncStorage(settings);
             } catch {
                 logWarn('Could not synchronize settings. Saving locally.');
-                if (UserStorage.settings === live) {
+                // Unrelated edits replace the settings object. Only a later explicit
+                // sync toggle can supersede this failure and permit another upload.
+                if (UserStorage.syncPreferenceRevision === syncPreferenceRevision) {
                     UserStorage.set({syncSettings: false});
                 }
                 await writeLocalSettings({...settings, syncSettings: false});
@@ -317,6 +320,9 @@ export default class UserStorage {
 
         for (const key of Object.keys(settings)) {
             UserStorage.unreadableLocalSettings.delete(key);
+        }
+        if (updatedSettings.syncSettings !== previous.syncSettings) {
+            UserStorage.syncPreferenceRevision++;
         }
         UserStorage.settings = updatedSettings;
     }
