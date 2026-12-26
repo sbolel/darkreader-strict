@@ -56,8 +56,50 @@ describe('network cache, redirect, and failure-tracker hardening', () => {
         expect(fetch).toHaveBeenCalledWith(`${origin}/app.css`, expect.objectContaining({cache: expected}));
     });
 
-    test('omits referrer and blocks unsafe redirect targets before MIME inspection on Firefox opaqueredirect', async () => {
-        await loadNetwork({__FIREFOX_MV2__: true, __TEST__: false});
+    test.each([
+        {url: 'https://page.example.org.other.test/app.css', source: origin},
+        {url: 'https://page.example.org:8443/app.css', source: origin},
+        {url: 'https://page.example.org@other.test/app.css', source: origin},
+        {url: 'https://name@page.example.org/app.css', source: origin},
+        {url: `${origin}/app.css`, source: undefined},
+        {url: 'data:text/css,body{}', source: 'null'},
+        {url: 'file:///app.css', source: 'file://'},
+        {url: 'not-a-url/app.css', source: 'not-a-url'},
+        {url: `${origin}/sub/app.css`, source: `${origin}/sub`},
+    ])('never caches $url without a verified same origin', async ({url, source}) => {
+        await loadNetwork({__CHROMIUM_MV3__: true, chrome: {extension: {inIncognitoContext: false}}});
+        const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('body {}', {headers: {'Content-Type': 'text/css'}}));
+        for (const flag of [undefined, false, true]) {
+            await network.loadAsText(url, 'text/css', source, flag);
+            expect(fetch).toHaveBeenLastCalledWith(url, expect.objectContaining({cache: 'no-store'}));
+        }
+        expect(fetch).toHaveBeenCalledTimes(3);
+    });
+
+    test.each([true, undefined])('an explicit flag cannot override extension privacy (incognito %s)', async (inIncognitoContext) => {
+        await loadNetwork({__CHROMIUM_MV3__: true, chrome: {extension: {inIncognitoContext}}});
+        const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('body {}', {headers: {'Content-Type': 'text/css'}}));
+        await network.loadAsText(`${origin}/app.css`, 'text/css', origin, true);
+        expect(fetch).toHaveBeenCalledWith(`${origin}/app.css`, expect.objectContaining({cache: 'no-store'}));
+    });
+
+    test.each([
+        {status: 200, mime: 'text/html', message: 'Mime type mismatch'},
+        {status: 403, mime: 'text/css', message: 'Unable to load'},
+    ])('cancels rejected responses for $status $mime', async ({status, mime, message}) => {
+        await loadNetwork();
+        const cancel = jest.fn();
+        const url = 'https://cdn.example.org/app.css';
+        const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+            new Response(new ReadableStream<Uint8Array>({cancel}), {status, headers: {'Content-Type': mime}}),
+        );
+        await expect(network.loadAsText(url, 'text/css', origin, true)).rejects.toThrow(message);
+        expect(fetch).toHaveBeenCalledWith(url, expect.objectContaining({cache: 'no-store', credentials: 'omit'}));
+        expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([undefined, true])('Firefox opaque redirect retries without caching or referrer (forceCache %s)', async (forceCache) => {
+        await loadNetwork({__FIREFOX_MV2__: true, __TEST__: false, chrome: {extension: {inIncognitoContext: false}}});
         const opaque = Object.defineProperty(new Response(null), 'type', {value: 'opaqueredirect'});
         const cancel = jest.fn(() => Promise.resolve());
         const redirected = Object.defineProperties(
@@ -70,9 +112,9 @@ describe('network cache, redirect, and failure-tracker hardening', () => {
         const fetch = jest.spyOn(globalThis, 'fetch');
         fetch.mockResolvedValueOnce(opaque).mockResolvedValueOnce(redirected);
 
-        await expect(network.loadAsText(`${origin}/app.css`, 'text/css', origin)).rejects.toThrow('Cross-origin limit reached');
+        await expect(network.loadAsText(`${origin}/app.css`, 'text/css', origin, forceCache)).rejects.toThrow('Cross-origin limit reached');
         expect(fetch).toHaveBeenNthCalledWith(1, `${origin}/app.css`, expect.objectContaining({
-            cache: 'no-store',
+            cache: forceCache ? 'force-cache' : 'no-store',
             redirect: 'manual',
             referrer: origin,
         }));

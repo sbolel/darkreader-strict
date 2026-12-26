@@ -1,4 +1,4 @@
-import {isFirefox} from './platform';
+import {canUseDiskCache, isExtension, isFirefox} from './platform';
 import {isLocalHostname} from './sensitive-url';
 
 declare const __TEST__: boolean;
@@ -9,8 +9,21 @@ declare global {
     }
 }
 
+function canCacheRequest(url: string, origin?: string): boolean {
+    if (!origin || (isExtension && !canUseDiskCache())) {
+        return false;
+    }
+    try {
+        const target = new URL(url);
+        return (target.protocol === 'https:' || target.protocol === 'http:') &&
+            !target.username && !target.password && target.origin === origin;
+    } catch {
+        return false;
+    }
+}
+
 async function getOKResponse(url: string, mimeType?: string, origin?: string, forceCache?: boolean): Promise<Response> {
-    const cache: RequestCache = forceCache === true ? 'force-cache' : 'no-store';
+    const cache: RequestCache = forceCache === true && canCacheRequest(url, origin) ? 'force-cache' : 'no-store';
     const sameOrigin = origin && url.startsWith(`${origin}/`);
     const credentials = sameOrigin ? undefined : 'omit';
     const redirect = mimeType === 'text/css' ? (isFirefox && sameOrigin ? 'manual' : undefined) : 'error';
@@ -30,7 +43,8 @@ async function getOKResponse(url: string, mimeType?: string, origin?: string, fo
         response = await fetch(
             url,
             {
-                cache,
+                // The location behind an opaque redirect is unknown.
+                cache: 'no-store',
                 credentials: 'omit',
                 referrerPolicy: 'no-referrer',
             },
