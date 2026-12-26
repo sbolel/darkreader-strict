@@ -594,3 +594,25 @@ test('shrinking an immutable snapshot cannot remove a similarly named field or a
     expect(sync.records.enabledFor_notes).toBe('unrelated');
     expect(sync.reads.every((keys) => keys && !keys.includes('enabledFor_notes'))).toBe(true);
 });
+
+test.each([true, false])('cleanup ignores malformed prior counts and retries failed removals (getKeys %s)', async (getKeys) => {
+    if (!getKeys) {
+        Object.assign(sync, {getKeys: undefined});
+    }
+    const remove = jest.spyOn(sync, 'remove');
+    for (const count of [-1, 1.5, '2', sync.MAX_ITEMS + 1]) {
+        sync.records = {
+            enabledFor: {__meta_split_count: count, __meta_split_id: 'a'.repeat(32)},
+            enabledFor_0: 'stale', enabledFor_00: 'unrelated',
+        };
+        sync.failRemove = true;
+        await expect(writeSyncStorage({enabledFor: sites})).rejects.toThrow('Could not remove stored settings fragments');
+        expect(remove).toHaveBeenLastCalledWith(['enabledFor_0'], expect.any(Function));
+        expect(await readSyncStorage({enabledFor: []})).toEqual({enabledFor: sites});
+        const published = sync.records.enabledFor;
+        await writeSyncStorage({enabledFor: sites});
+        expect(sync.records.enabledFor).toEqual(published);
+        expect(sync.records.enabledFor_0).toBeUndefined();
+        expect(sync.records.enabledFor_00).toBe('unrelated');
+    }
+});
