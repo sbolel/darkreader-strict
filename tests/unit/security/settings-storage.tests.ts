@@ -738,3 +738,27 @@ test.each([true, false])('a cold worker rereads roots after inventory before rem
     await writeSyncStorage(updated);
     expect(sync.records).toEqual({...concurrent, enabledFor_notes: 'unrelated'});
 });
+
+test('byte boundaries include the key, JSON escapes and multi-digit base-36 indices without splitting emoji', async () => {
+    const exact = 'x'.repeat(sync.QUOTA_BYTES_PER_ITEM - Buffer.byteLength('enabledFor') - Buffer.byteLength('[""]'));
+    await writeSyncStorage({enabledFor: [exact]});
+    expect(storedBytes(sync.records)).toEqual([sync.QUOTA_BYTES_PER_ITEM]);
+    await writeSyncStorage({enabledFor: [`${exact}x`]});
+    expect(sync.records.enabledFor.__meta_split_count).toBeGreaterThan(1);
+
+    const data = {enabledFor: ['🤖"\\💡'.repeat(420)]};
+    await writeSyncStorage(data);
+    const {__meta_split_id: id, __meta_split_count: count} = sync.records.enabledFor;
+    expect(count).toBeGreaterThan(36);
+    const pieces = Array.from({length: count}, (_, i) => sync.records[`enabledFor_${id}_${i.toString(36)}`]);
+    for (const piece of pieces) {
+        expect(Buffer.from(piece).toString()).toBe(piece);
+    }
+    expect(JSON.parse(pieces.join(''))).toEqual(data.enabledFor);
+    expect(Math.max(...storedBytes(sync.records))).toBeLessThanOrEqual(sync.QUOTA_BYTES_PER_ITEM);
+
+    const previous = structuredClone(sync.records);
+    sync.QUOTA_BYTES = storedBytes(previous).reduce((sum, size) => sum + size, 0);
+    await expect(writeSyncStorage({enabledFor: ['💡"\\🤖'.repeat(420)]})).rejects.toThrow('Could not write settings storage');
+    expect(sync.records).toEqual(previous);
+});
