@@ -119,3 +119,10 @@ test('packaged Strict corrections for kiwi.com', async () => {
     assert.ok(block.includes('background-color:${#efefef}!important;background-image:none'));
     assert.ok(block.includes('background-color:${#afafaf}!important;background-image:none'));
 });
+
+test('packaged Strict corrections for ebay.*', async () => {
+    const block = await packagedFix('ebay.*');
+    assert.doesNotMatch(block, /(?:^|[;{])background:(?:var\(|\$\{)/);
+    assert.ok(block.includes('color-mix(in srgb,'));
+    assert.ok(block.includes('background-color:var(--darkreader-bg--color-background-secondary,var(--darkreader-neutral-background))!important;background-image:none'));
+});
