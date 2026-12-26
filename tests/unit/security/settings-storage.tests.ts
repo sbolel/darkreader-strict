@@ -574,3 +574,23 @@ test.each([true, false])('already-migrated local profiles retire orphan-only leg
     await UserStorage.loadSettings();
     expect(local.records).toEqual({schemeVersion: 2, siteList_00: 'unrelated lookalike', disabledFor: ['current.example.test']});
 });
+
+test('shrinking an immutable snapshot cannot remove a similarly named field or a concurrent publication', async () => {
+    const values = Object.freeze({enabledFor: Object.freeze(sites.map((site) => `"東京" 😀 ${site}`))});
+    sync.records.enabledFor_notes = 'unrelated';
+    const publish = jest.spyOn(sync, 'set');
+    await writeSyncStorage(values);
+    expect(publish).toHaveBeenCalledTimes(1);
+    const other = sync.lastSet;
+    expect(other.enabledFor.__meta_split_count).toBeGreaterThan(1);
+    expect(Object.keys(other)).toHaveLength(other.enabledFor.__meta_split_count + 1);
+
+    sync.records = {enabledFor_notes: 'unrelated'};
+    await writeSyncStorage({enabledFor: sites});
+    expect(sync.records.enabledFor.__meta_split_id).not.toBe(other.enabledFor.__meta_split_id);
+    sync.beforeRemove = () => Object.assign(sync.records, other);
+    await writeSyncStorage({enabledFor: []});
+    expect(await readSyncStorage({enabledFor: []})).toEqual(values);
+    expect(sync.records.enabledFor_notes).toBe('unrelated');
+    expect(sync.reads.every((keys) => keys && !keys.includes('enabledFor_notes'))).toBe(true);
+});
