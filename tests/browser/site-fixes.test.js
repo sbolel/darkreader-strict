@@ -126,3 +126,10 @@ test('packaged Strict corrections for ebay.*', async () => {
     assert.ok(block.includes('color-mix(in srgb,'));
     assert.ok(block.includes('background-color:var(--darkreader-bg--color-background-secondary,var(--darkreader-neutral-background))!important;background-image:none'));
 });
+
+test('packaged Strict corrections for homedepot.com', async () => {
+    const block = await packagedFix('homedepot.com');
+    assert.ok(block.includes('.sui-bg-inverse{background-color:var(--darkreader-neutral-background)'));
+    assert.ok(block.includes('background-color:yellow!important;color:black!important'));
+    assert.ok(block.includes('static-image-grid-tint'));
+});
