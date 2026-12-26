@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import {fileURLToPath} from 'node:url';
 
 import {launch} from 'puppeteer-core';
@@ -17,7 +18,8 @@ export async function loadChromeMV3Release(t) {
     });
     t.after(() => browser.close());
     const extensionDir = fileURLToPath(new URL('../../build/release/chrome-mv3', import.meta.url));
-    const id = await browser.installExtension(extensionDir);
-    const workerTarget = await browser.waitForTarget((target) => target.type() === 'service_worker' && target.url().startsWith(`chrome-extension://${id}/`));
+    const {id} = await browser.installExtension(extensionDir);
+    assert.match(id, /^[a-p]{32}$/);
+    const workerTarget = await browser.waitForTarget((target) => target.type() === 'service_worker' && target.url() === `chrome-extension://${id}/background/index.js`);
     return {browser, workerTarget};
 }
